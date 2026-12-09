@@ -1,0 +1,68 @@
+# Changelog
+
+All notable changes to **strata-top** are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+Repository: <https://github.com/docweyr/strata-top>
+
+## [0.8] - 2026-12-09
+
+**First GitHub Release** — v0.8 is published on GitHub as the project's first
+public release: <https://github.com/docweyr/strata-top/releases/tag/v0.8> (tag `v0.8`).
+
+### Added
+
+- `--version` flag; the version string is centralized in `__version__`.
+- `--once` / `--json` exit with code **1** when at least one server is DOWN —
+  a ready-made hook for cron monitoring/alerting.
+- Session-peak tok/s (`tok_max`): the speedometer bar reference now survives
+  the chart window scrolling and idle periods instead of collapsing to `0.0/0.0`.
+- GPU telemetry staleness marker: rows older than 10 s are shown as `(stale Ns)`;
+  `--json` includes `gpu.age_s`.
+- Server `host` is read from each Strata config (`0.0.0.0`/`::` → `127.0.0.1`),
+  so non-loopback binds and remote monitoring work.
+- "Terminal too small" notice (below 40x10) instead of an illegible UI.
+
+### Changed
+
+- `panel_lines()` decomposed into per-row helpers (`_row_identity`, `_row_state`,
+  `_chart_rows`, `_row_throughput`, `_row_progress`, `_row_last`, `_row_totals`).
+- TUI key responsiveness: `getch` wakes every ≤200 ms regardless of `--interval`;
+  redraws follow the poll deadline; immediate redraw on `h`/`r`/resize.
+- Poll loops use drift-corrected waits (`interval − elapsed`), so a slow
+  `/metrics` fetch no longer stacks requests on the server.
+- `--plain` prints real data (or `DOWN`) on its first pass — no more
+  `waiting…` / `gpu=n/a` flicker at startup.
+- Chart time axis labels the full displayed window when history is shorter
+  than the window (zero-padded left edge).
+- All documentation and code comments are now in English.
+- Requirements stated consistently as Python 3.9+ (3.11+ recommended).
+
+### Fixed
+
+- `nvidia-smi` parsing: a single `N/A` field (e.g. `power.draw` on cards
+  without a power sensor) no longer discards the whole GPU row.
+- `--interval` / `--probe` values ≤ 0 are rejected at startup (previously
+  could busy-loop the poll threads).
+- `samples(limit<=0)` returned the whole ring buffer (`[-0:]` slice bug).
+- Collector state is keyed by server index — duplicate entries pointing at
+  the same host:port no longer share snapshots/history.
+- `locale.setlocale("C.UTF-8")` no longer crashes on systems without that locale.
+- `tools/demo_traffic.sh`: the API key is no longer passed via curl argv
+  (visible in `ps`); it goes through a temporary 0600 curl config file (`-K`),
+  removed on exit.
+- `install.sh`: `/var/log/strata-top.log` is now mode 0640.
+
+## [0.7] - 2026-12-09
+
+Development pre-release — not published on GitHub.
+
+- Braille tok/s charts with per-panel time axes, compact panels, `h` help page,
+  `r` back key, uptime in the header.
+- Config-driven server list (any number of servers); API keys are read from
+  each Strata config JSON at startup and never logged.
+- Symlink-safe default config resolution (`realpath`); install directory
+  renamed to `/opt/strata-top`; MIT license and authorship notices added.
+- tok/s bar scale equals the achieved window max (no floor).

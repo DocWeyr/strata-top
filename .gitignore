@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+# real server list (local machine paths) — NEVER commit; repo ships strata-top.json.sample
+strata-top.json

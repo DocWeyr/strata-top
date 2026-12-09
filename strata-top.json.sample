@@ -1,0 +1,8 @@
+{
+  "servers": [
+    {
+      "role": "MAIN",
+      "config": "/path/to/your/strata-config.json"
+    }
+  ]
+}
