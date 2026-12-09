@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # install.sh — installer for strata-top (nvtop-style monitor for Strata servers).
-# v0.8 · Copyright (c) 2026 DocWeyr · 2026-12-09 · MIT License (see LICENSE).
+# v0.9 · Copyright (c) 2026 DocWeyr · 2026-12-09 · MIT License (see LICENSE).
 # Companion monitor for Strata — https://github.com/Niko1221/Strata (independent tool).
 #
 # strata-top has ZERO third-party dependencies: it needs only python3 (standard

@@ -22,7 +22,7 @@ Usage:
 API keys are read at startup from the Strata config JSONs (single source of
 truth) and are never logged nor passed on the command line.
 
-Version 0.8 · Author: DocWeyr · 2026-12-09
+Version 0.9 · Author: DocWeyr · 2026-12-09
 Copyright (c) 2026 DocWeyr — MIT License (see the LICENSE file).
 Companion tool for the Strata inference server (https://github.com/Niko1221/Strata);
 independent project, not affiliated with Strata.
@@ -46,7 +46,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-__version__ = "0.8"
+__version__ = "0.9"
 
 LOG_PATH = os.environ.get("STRATA_TOP_LOG", "/var/log/strata-top.log")  # override log target via STRATA_TOP_LOG=/path/to/file
 HISTORY_LEN = 600  # ring-buffer samples per server (1 Hz -> 10 min)
@@ -979,7 +979,13 @@ def setup_logging(file_only: bool = False) -> None:
     try:
         handlers.append(logging.FileHandler(LOG_PATH))
     except OSError as exc:  # pragma: no cover — depends on /var/log perms
-        print(f"warning: cannot log to {LOG_PATH}: {exc}", file=sys.stderr)
+        if file_only:
+            # TUI: stderr (or logging.lastResort) would corrupt the curses
+            # screen — drop records silently instead. STRATA_TOP_LOG stays the
+            # escape hatch for users who need a writable log target.
+            handlers.append(logging.NullHandler())
+        else:
+            print(f"warning: cannot log to {LOG_PATH}: {exc}", file=sys.stderr)
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",

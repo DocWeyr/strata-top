@@ -20,11 +20,11 @@ with the Strata project.
 - **Any number of servers** — the monitored list lives in an editable JSON file
   (`strata-top.json`); 1, 3, 6, 10 servers all work. Nothing is hard-coded.
 
-Version: **v0.8**
+Version: **v0.9**
 
 Author: **DocWeyr** · Copyright (c) 2026 DocWeyr (2026-12-09) · License: **MIT** — see `LICENSE`.
 Companion tool for [Strata](https://github.com/Niko1221/Strata) — independent, not affiliated.
-Repository: [github.com/docweyr/strata-top](https://github.com/docweyr/strata-top) · Releases: [CHANGELOG.md](CHANGELOG.md)
+Repository: [github.com/DocWeyr/strata-top](https://github.com/DocWeyr/strata-top) · Releases: [CHANGELOG.md](CHANGELOG.md)
 
 ---
 
@@ -49,7 +49,7 @@ has `python3` — everything strata-top imports is in the standard library.
 
 ```bash
 # clone the repository (or copy the directory) to the target machine, then:
-git clone https://github.com/docweyr/strata-top.git
+git clone https://github.com/DocWeyr/strata-top.git
 cd strata-top
 sudo ./install.sh            # installs to /opt/strata-top + /usr/local/bin/strata-top
 sudo nano /opt/strata-top/strata-top.json   # point 'config' at your Strata configs
@@ -74,10 +74,10 @@ The server list lives in `strata-top.json` (next to the **real** script by defau
 the path is resolved with `realpath`, so running strata-top through a symlink, e.g.
 `/root/strata-top.py -> /opt/strata-top/strata-top.py`, still finds the config).
 The repository ships a template — **`strata-top.json.sample`** — copy it to
-`strata-top.json` and edit it; the real file is git-ignored, so your local paths
-never reach a commit. It is plain JSON; strata-top reads only the `servers`
-array — keys starting
-with `//` or `_` are ignored, so you can embed notes in the file.
+`strata-top.json` and edit it; the real file is git-ignored, so your local
+paths never reach a commit. It is plain JSON; strata-top reads only the
+`servers` array — keys starting with `//` or `_` are ignored, so you can
+embed notes in the file.
 
 ```jsonc
 {
@@ -314,4 +314,4 @@ v0.8 (2026-12-09) is the first GitHub Release.
 
 ---
 
-*strata-top v0.8 — zero-dependency Strata monitor. Copyright (c) 2026 DocWeyr · MIT License.*
+*strata-top v0.9 — zero-dependency Strata monitor. Copyright (c) 2026 DocWeyr · MIT License.*

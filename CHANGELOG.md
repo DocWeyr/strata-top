@@ -5,12 +5,27 @@ All notable changes to **strata-top** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-Repository: <https://github.com/docweyr/strata-top>
+Repository: <https://github.com/DocWeyr/strata-top>
+
+## [0.9] - 2026-12-09
+
+### Fixed
+
+- TUI mode no longer corrupts the screen when `/var/log/strata-top.log` is
+  not writable (e.g. a non-root user): with an empty handler list,
+  `logging.lastResort` printed WARNING+ records to stderr on every poll
+  cycle. A `NullHandler` now silences file logging in that case;
+  `STRATA_TOP_LOG` remains the escape hatch for a writable log target.
+
+### Changed
+
+- Repository URLs unified to the canonical `DocWeyr/strata-top` casing
+  (README, CHANGELOG); README configuration paragraph re-wrapped.
 
 ## [0.8] - 2026-12-09
 
 **First GitHub Release** — v0.8 is published on GitHub as the project's first
-public release: <https://github.com/docweyr/strata-top/releases/tag/v0.8> (tag `v0.8`).
+public release: <https://github.com/DocWeyr/strata-top/releases/tag/v0.8> (tag `v0.8`).
 
 ### Added
 
