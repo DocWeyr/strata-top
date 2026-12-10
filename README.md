@@ -20,9 +20,9 @@ with the Strata project.
 - **Any number of servers** — the monitored list lives in an editable JSON file
   (`strata-top.json`); 1, 3, 6, 10 servers all work. Nothing is hard-coded.
 
-Version: **v0.9**
+Version: **v1.0**
 
-Author: **DocWeyr** · Copyright (c) 2026 DocWeyr (2026-12-09) · License: **MIT** — see `LICENSE`.
+Author: **DocWeyr** · Copyright (c) 2026 DocWeyr (2026-12-10) · License: **MIT** — see `LICENSE`.
 Companion tool for [Strata](https://github.com/Niko1221/Strata) — independent, not affiliated.
 Repository: [github.com/DocWeyr/strata-top](https://github.com/DocWeyr/strata-top) · Releases: [CHANGELOG.md](CHANGELOG.md)
 
@@ -145,14 +145,15 @@ ln -s /opt/strata-top/strata-top.py ~/strata-top.py
 ### Panel layout (per server)
 
 ```
-Port:8000 MAIN   qwen4-35b-a3b-ud-q8_k_xl  [GPU0 NVIDIA A100-PCIE-40GB]   <- identity (yellow)
-state=generating q=0  util=37%  VRAM 39.0/40.0G  35°C  184W                <- state (green when busy)
+RAM 216.5/251.6 GiB · CPU 1.9%                                                     <- host line (global, top of screen)
+Port:8000 ·  MAIN ·  qwen4-35b-a3b-ud-q8_k_xl ·  [GPU0 NVIDIA A100-PCIE-40GB]   <- identity (yellow)
+state=generating ·  q=0 ·  util=37% ·  VRAM 39.0/40.0G ·  35°C ·  184W ·  up 05h 05m                <- state (green when busy)
  ⣿⣿⢸⣧...                                                                  <- braille tok/s chart
 -60s······································································now
 tok/s |████████████████░░░░░░░░░░|  120.0/220 · avg now 126.3              <- throughput + bar
 prefill 11.0 t/s · prefill-max 6,762.2 t/s · gen 91/500 · 1.1s             <- request progress
-avg last: 120.3 t/s · TTFT 0.4s · drafts 72% · hit 0.996                   <- last completed request
-totals: 248 req · avg total 136.0 t/s · cache 97.9% · up 05h 05m           <- lifetime totals
+avg last: 120.3 t/s · TTFT 0.4s · drafts 72% · hit 0.996 ·  ctx 87,417/350,000 (25%)                   <- last completed request
+totals: 248 req · avg total 136.0 t/s · cache 97.9% ·  Experts in VRAM 8,383/10,240 (82%)           <- lifetime totals
 ```
 
 Press `h` in the TUI for the full English description of every field.
@@ -314,4 +315,4 @@ v0.8 (2026-12-09) is the first GitHub Release.
 
 ---
 
-*strata-top v0.9 — zero-dependency Strata monitor. Copyright (c) 2026 DocWeyr · MIT License.*
+*strata-top v1.0 — zero-dependency Strata monitor. Copyright (c) 2026 DocWeyr · MIT License.*

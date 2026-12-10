@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Repository: <https://github.com/DocWeyr/strata-top>
 
+## [1.0] - 2026-12-10
+
+### Added
+
+- Host telemetry line (top of the TUI, also in `--once` / `--plain`):
+  system RAM and CPU load from `/proc/meminfo` + `/proc/stat` —
+  `RAM 216.0/251.6 GiB · CPU 2.5%` (stdlib only, no psutil).
+- `ctx` context-window fill at the end of the last-request row:
+  `ctx 10,857/300,000 (4%)` — the active request's prompt + generated
+  tokens, else the last request's prompt + output tokens, against
+  `engine.max_context` (same semantics as the Strata monitor's Overview).
+- `Experts in VRAM` MoE expert-cache segment at the end of the totals row:
+  `Experts in VRAM 8,383/10,240 (82%)` from `engine.expert_slots` /
+  `engine.experts`; omitted when the engine reports no expert fields.
+- `load-test.py` — concurrent load-test tool for the monitored Strata
+  servers (stdlib only; fires N parallel chat completions per server at
+  the same time, reports per-server tok/s and errors).
+
+### Changed
+
+- Engine uptime (`up …`) moved from the totals row to the state row —
+  last field, after the power draw.
+- Consistent ` ·  ` separators on the identity, state and port rows.
+- Header row: the `strata-top uptime` label replaces the bare `uptime`.
+
 ## [0.9] - 2026-12-09
 
 ### Fixed

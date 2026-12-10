@@ -22,7 +22,7 @@ Usage:
 API keys are read at startup from the Strata config JSONs (single source of
 truth) and are never logged nor passed on the command line.
 
-Version 0.9 · Author: DocWeyr · 2026-12-09
+Version 1.0 · Author: DocWeyr · 2026-12-10
 Copyright (c) 2026 DocWeyr — MIT License (see the LICENSE file).
 Companion tool for the Strata inference server (https://github.com/Niko1221/Strata);
 independent project, not affiliated with Strata.
@@ -46,7 +46,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-__version__ = "0.9"
+__version__ = "1.0"
 
 LOG_PATH = os.environ.get("STRATA_TOP_LOG", "/var/log/strata-top.log")  # override log target via STRATA_TOP_LOG=/path/to/file
 HISTORY_LEN = 600  # ring-buffer samples per server (1 Hz -> 10 min)
@@ -75,6 +75,62 @@ _MIN_TERM_H = 10
 _GPU_STALE_S = 10.0         # GPU telemetry older than this gets a "(stale Ns)" marker
 
 log = logging.getLogger("strata-top")
+
+
+# --------------------------------------------------------------------------
+# Host-wide RAM/CPU — one line above the panels (stdlib only, /proc)
+# --------------------------------------------------------------------------
+
+class HostStats:
+    """Host-wide RAM and CPU from /proc. RAM: MemTotal-MemAvailable (the same
+    semantics as Strata's own hardware sampler). CPU: busy % from the delta of
+    /proc/stat between two samples; the first sample has no previous one, so
+    CPU is None there (rendered as --)."""
+
+    def __init__(self) -> None:
+        self._prev: tuple[int, int] | None = None  # (idle+iowait, total) jiffies
+
+    def sample(self) -> tuple[float | None, float | None, float | None]:
+        """Returns (ram_used_gib, ram_total_gib, cpu_pct); None where unreadable."""
+        ram_used = ram_total = None
+        try:
+            mem: dict[str, int] = {}
+            with open("/proc/meminfo") as fh:
+                for line in fh:
+                    key, _, rest = line.partition(":")
+                    if key in ("MemTotal", "MemAvailable"):
+                        try:
+                            mem[key] = int(rest.split()[0])  # kB
+                        except (IndexError, ValueError):
+                            pass
+            if "MemTotal" in mem and "MemAvailable" in mem:
+                ram_total = mem["MemTotal"] / 2 ** 20  # kB -> GiB
+                ram_used = (mem["MemTotal"] - mem["MemAvailable"]) / 2 ** 20
+        except OSError:
+            pass
+        cpu = None
+        try:
+            with open("/proc/stat") as fh:
+                vals = [int(x) for x in fh.readline().split()[1:]]
+            if len(vals) >= 5:
+                cur = (vals[3] + vals[4], sum(vals))  # idle+iowait, total
+                if self._prev is not None:
+                    d_total = cur[1] - self._prev[1]
+                    if d_total > 0:
+                        cpu = 100.0 * (1.0 - (cur[0] - self._prev[0]) / d_total)
+                self._prev = cur
+        except (OSError, ValueError):
+            pass
+        return ram_used, ram_total, cpu
+
+
+def host_line_text(host: tuple[float | None, float | None, float | None]) -> str:
+    """`RAM 216.0/251.6 GiB · CPU 2.5%` — no graphics, no percent for RAM."""
+    ram_used, ram_total, cpu = host
+    ram = (f"{ram_used:.1f}/{ram_total:.1f} GiB"
+           if ram_used is not None and ram_total else "--")
+    cpu_s = f"{cpu:.1f}%" if cpu is not None else "--"
+    return f"RAM {ram} · CPU {cpu_s}"
 
 
 # --------------------------------------------------------------------------
@@ -520,29 +576,31 @@ def render_braille(values: list[float], height: int, width: int,
 
 def _row_identity(srv: ServerCfg, gpu: GpuStat | None) -> tuple[str, str]:
     """Row 1: identity only — kept short so the window can be narrow."""
-    return (f"Port:{srv.port} {srv.role:<6} {srv.model_name}  [GPU{srv.gpu_index}"
+    return (f"Port:{srv.port} ·  {srv.role} ·  {srv.model_name} ·  [GPU{srv.gpu_index}"
             + (f" {gpu.name}" if gpu else "") + "]", "yellow")
 
 
-def _row_state(live: dict[str, Any], gpu: GpuStat | None, busy: bool) -> tuple[str, str]:
-    """Row 2: engine state + GPU telemetry.
+def _row_state(live: dict[str, Any], gpu: GpuStat | None, busy: bool,
+               since: float | None) -> tuple[str, str]:
+    """Row 2: engine state + GPU telemetry + engine uptime (last, after power).
 
     GPU data older than _GPU_STALE_S (nvidia-smi failing — GpuMonitor keeps
     the last known values) gets a "(stale Ns)" marker instead of silently
     showing outdated telemetry.
     """
-    line = f"state={str(live.get('state') or 'idle')} q={fmt_num(live.get('queued'))}"
+    line = f"state={str(live.get('state') or 'idle')} ·  q={fmt_num(live.get('queued'))}"
     if gpu:
         vram = (f"{gpu.mem_used_mib / 1024:.1f}/{gpu.mem_total_mib / 1024:.1f}G"
                 if gpu.mem_used_mib is not None and gpu.mem_total_mib else "—")
         pwr = f"{gpu.power_w:.0f}W" if gpu.power_w is not None else "—"
-        line += (f"  util={fmt_num(gpu.util)}%  VRAM {vram}"
-                 f"  {fmt_num(gpu.temp_c)}°C  {pwr}")
+        line += (f" ·  util={fmt_num(gpu.util)}% ·  VRAM {vram}"
+                 f" ·  {fmt_num(gpu.temp_c)}°C ·  {pwr}")
         age = time.time() - gpu.ts
         if age > _GPU_STALE_S:
-            line += f"  (stale {age:.0f}s)"
+            line += f" ·  (stale {age:.0f}s)"
     else:
-        line += "  (nvidia-smi unavailable)"
+        line += " ·  (nvidia-smi unavailable)"
+    line += f" ·  up {fmt_duration(time.time() - since if since else None)}"
     return line, ("green" if busy else "dim")
 
 
@@ -616,25 +674,52 @@ def _row_progress(snap: Snapshot) -> tuple[str, str]:
 
 
 def _row_last(snap: Snapshot) -> tuple[str, str]:
-    """Row 6: last completed request."""
+    """Row 6: last completed request, with the context-window fill (ctx) at the end."""
     req = snap.last_request
-    if not req:
-        return ("avg last: —", "dim")
-    drafts_o = req.get("drafts_offered") or 0
-    drafts_a = req.get("drafts_accepted") or 0
-    draft_pct = f"{100.0 * drafts_a / drafts_o:.0f}%" if drafts_o else "—"
-    # hit_rate: full engine precision (round(hits/lookups, 3)) — fmt_num
-    # would round to 1 decimal and erase the 0.996 / 0.999 / 1.0
-    # distinction (all would render as "1.0")
-    hit_rate = req.get("hit_rate")
-    hit_str = f"{hit_rate:.3f}" if hit_rate is not None else "—"
-    return (f"avg last: {fmt_num(req.get('decode_tok_s'), ' t/s')}"
-            f" · TTFT {fmt_num(req.get('first_engine_token_s'), 's')}"
-            f" · drafts {draft_pct} · hit {hit_str}", "dim")
+    if req:
+        drafts_o = req.get("drafts_offered") or 0
+        drafts_a = req.get("drafts_accepted") or 0
+        draft_pct = f"{100.0 * drafts_a / drafts_o:.0f}%" if drafts_o else "—"
+        # hit_rate: full engine precision (round(hits/lookups, 3)) — fmt_num
+        # would round to 1 decimal and erase the 0.996 / 0.999 / 1.0
+        # distinction (all would render as "1.0")
+        hit_rate = req.get("hit_rate")
+        hit_str = f"{hit_rate:.3f}" if hit_rate is not None else "—"
+        line = (f"avg last: {fmt_num(req.get('decode_tok_s'), ' t/s')}"
+                f" · TTFT {fmt_num(req.get('first_engine_token_s'), 's')}"
+                f" · drafts {draft_pct} · hit {hit_str}")
+    else:
+        line = "avg last: —"
+    ctx = _context_fill(snap)
+    if ctx:
+        line += f" ·  {ctx}"
+    return line, "dim"
+
+
+def _context_fill(snap: Snapshot) -> str:
+    """Context-window usage ("ctx …"), same semantics as the Strata monitor's
+    Overview: the active request's prompt + generated tokens, else the last
+    request's prompt + output tokens, against engine.max_context. "—" when
+    the server reports nothing usable."""
+    max_ctx = snap.engine.get("max_context") or snap.engine.get("context")
+    used = None
+    live = snap.live
+    if str(live.get("state") or "").lower() in ("reading", "generating"):
+        pt, gen = live.get("prompt_tokens"), live.get("generated")
+        if pt is not None and gen is not None:
+            used = pt + gen
+    if used is None and snap.last_request:
+        pt = snap.last_request.get("prompt_tokens")
+        ot = snap.last_request.get("output_tokens")
+        if pt is not None and ot is not None:
+            used = pt + ot
+    if used is None or not max_ctx:
+        return "—"
+    return f"ctx {fmt_num(used)}/{fmt_num(max_ctx)} ({100.0 * used / max_ctx:.0f}%)"
 
 
 def _row_totals(snap: Snapshot) -> tuple[str, str]:
-    """Row 7: cumulative totals (bottom row)."""
+    """Row 7: cumulative totals + MoE expert cache (bottom row)."""
     totals = snap.totals
     out_tok = totals.get("output_tokens") or 0
     decode_ms = totals.get("decode_ms") or 0
@@ -643,10 +728,13 @@ def _row_totals(snap: Snapshot) -> tuple[str, str]:
     cc_prompt = cc.get("prompt_tokens") or 0
     cc_reused = cc.get("reused_tokens") or 0
     reuse_pct = f"{100.0 * cc_reused / cc_prompt:.1f}%" if cc_prompt else "—"
-    since = totals.get("since")
-    return (f"totals: {fmt_num(totals.get('requests'))} req"
-            f" · avg total {avg_toks} t/s · cache {reuse_pct}"
-            f" · up {fmt_duration(time.time() - since if since else None)}", "dim")
+    line = (f"totals: {fmt_num(totals.get('requests'))} req"
+            f" · avg total {avg_toks} t/s · cache {reuse_pct}")
+    slots, total = snap.engine.get("expert_slots"), snap.engine.get("experts")
+    if slots is not None and total:
+        line += (f" ·  Experts in VRAM {fmt_num(slots)}/{fmt_num(total)}"
+                 f" ({100.0 * slots / total:.0f}%)")
+    return line, "dim"
 
 
 def panel_lines(srv: ServerCfg, snap: Snapshot | None,
@@ -656,22 +744,22 @@ def panel_lines(srv: ServerCfg, snap: Snapshot | None,
     """Return (text, color-key) rows for one server panel.
 
     Compact layout (6 fixed rows + chart + time axis):
-      1. identity         Port:8000 MAIN  model  [GPU0 A100]
-      2. state + GPU      state=idle q=0  util=0%  VRAM 39.0/40.0G  35°C  37W
+      1. identity         Port:8000 ·  MAIN ·  model ·  [GPU0 A100]
+      2. state + GPU      state=idle ·  q=0 ·  util=0% ·  VRAM 39.0/40.0G ·  35°C ·  37W ·  up 20h 17m
       3. chart (chart_h rows) + time axis (-Ns···now)
       4. stats + bar      tok/s |███| 120.0/142 · avg now …
       5. request progress prefill … t/s · prefill-max … t/s · gen …/… · …s
-      6. last request     avg last: … · TTFT … · drafts … · hit …
-      7. totals           totals: … req · avg total … t/s · cache … · up …
+      6. last request     avg last: … · TTFT … · drafts … · hit … · ctx 10,857/300,000 (4%)
+      7. totals           totals: … req · avg total … t/s · cache … · Experts in VRAM 2,336/10,240 (23%)
 
     Each row is built by a dedicated _row_*/_chart_rows helper; this function
     only orchestrates (maintainability).
     """
     if snap is None:
-        return [(f"Port:{srv.port} {srv.role} {srv.model_name}  [starting…]", "dim")]
+        return [(f"Port:{srv.port} ·  {srv.role} ·  {srv.model_name} ·  [starting…]", "dim")]
     if not snap.ok:
         age = time.time() - snap.ts
-        return [(f"Port:{srv.port} {srv.role} {srv.model_name}  DOWN — {snap.error} "
+        return [(f"Port:{srv.port} ·  {srv.role} ·  {srv.model_name} ·  DOWN — {snap.error} "
                  f"(last attempt {age:.0f}s ago)", "red")]
 
     live = snap.live
@@ -680,7 +768,7 @@ def panel_lines(srv: ServerCfg, snap: Snapshot | None,
     vals = [v for _, v in samples]
 
     rows: list[tuple[str, str]] = [_row_identity(srv, gpu),
-                                   _row_state(live, gpu, busy)]
+                                   _row_state(live, gpu, busy, snap.totals.get("since"))]
     if chart_h >= 2:
         rows.extend(_chart_rows(vals, samples, width, charset, chart_h,
                                 busy, interval))
@@ -699,8 +787,7 @@ def help_lines() -> list[tuple[str, str]]:
     rows; color keys are a subset of COLOR_KEYS (cyan/yellow/dim).
     """
     width = 12  # metric-name column
-    rows: list[tuple[str, str]] = [(f"Panel description - strata-top v{__version__}", "cyan"),
-                                   ("", "dim")]
+    rows: list[tuple[str, str]] = [(f"Panel description - strata-top v{__version__}", "cyan")]
 
     def add(name: str, desc: str, indent: int = 0) -> None:
         rows.append((f"{' ' * indent}{name:<{width}}{desc}", "dim"))
@@ -710,20 +797,21 @@ def help_lines() -> list[tuple[str, str]]:
     add("state", "engine state: idle | reading (prefill) | generating")
     add("q", "requests queued, waiting for a free slot")
     add("GPU", "utilization % · VRAM · temp · power (stale Ns = outdated)")
+    add("up", "engine uptime (end of the state line)")
     add("tok/s bar", "current generation speed vs session peak (max since start)")
     add("avg now", "mean decode speed of the current request")
     add("prefill", "prompt-processing speed of the current request")
     add("prefill-max", "highest prefill speed this session (resets on restart)")
-    add("gen", "tokens generated / max_tokens limit of current request")
-    add("elapsed", "seconds elapsed into the current request")
+    add("gen·elapsed", "tokens generated / max_tokens · seconds into the request")
     rows.append(("avg last:   most recent completed request", "yellow"))
     add("t/s·TTFT", "decode speed · time to first token (s)", indent=2)
     add("drafts", "speculative-decoding acceptance rate (%)", indent=2)
     add("hit", "MoE expert-cache hit rate (0-1): VRAM vs RAM/SSD", indent=2)
+    add("ctx", "context-window fill: prompt+generated / max_context (%)", indent=2)
     rows.append(("totals:     cumulative since engine start", "yellow"))
     add("req·avg", "requests served · lifetime mean decode speed", indent=2)
     add("cache", "prompt/KV-cache reuse % (tokens served from cache)", indent=2)
-    add("up", "engine uptime", indent=2)
+    add("Experts", "MoE expert-cache slots in VRAM / total (%)", indent=2)
     return rows
 
 
@@ -755,17 +843,21 @@ def run_once(servers: list[ServerCfg], as_json: bool) -> bool:
     collector = MetricsCollector(servers, interval=0.5)
     gpu_mon = GpuMonitor()
     gpu_mon.refresh_once()  # single synchronous refresh
+    host_mon = HostStats()
+    host_mon.sample()  # seed the CPU delta baseline; the sample below spans the ~1.5 s window
     collector.start()
     try:
         time.sleep(1.5)
         latest = collector.latest()
         rows = [snapshot_dict(s, latest.get(i), gpu_mon.get(s.gpu_index))
                 for i, s in enumerate(servers)]
+        host_stats = host_mon.sample()
     finally:
         collector.stop()
     if as_json:
         print(json.dumps({"time": time.time(), "servers": rows}, indent=2, default=str))
         return all(r["ok"] for r in rows)
+    print(host_line_text(host_stats))
     for row in rows:
         live = row["live"]
         if not row["ok"]:
@@ -789,11 +881,14 @@ def run_plain(servers: list[ServerCfg], interval: float) -> None:
     # Grace: let each poll thread finish its first /metrics attempt (success
     # OR failure — both store a snapshot) so the first pass prints real data
     # or DOWN instead of "waiting…" for every server.
+    host_mon = HostStats()
+    host_mon.sample()  # seed so the first pass already carries a CPU delta
     deadline = time.time() + HTTP_TIMEOUT_S + 0.5
     while time.time() < deadline and len(collector.latest()) < len(servers):
         time.sleep(0.05)
     try:
         while True:
+            print(host_line_text(host_mon.sample()), flush=True)
             latest = collector.latest()
             for i, srv in enumerate(servers):
                 snap = latest.get(i)
@@ -872,6 +967,7 @@ def run_tui(servers: list[ServerCfg], interval: float,
                 pairs[key] = curses.color_pair(i)
 
         help_mode = False  # False = generation view, True = help page
+        host_mon = HostStats()
 
         def draw() -> None:
             stdscr.erase()
@@ -889,12 +985,12 @@ def run_tui(servers: list[ServerCfg], interval: float,
                 stdscr.refresh()
                 return
             sep_char = "─" if charset is SPARK_UNICODE else "-"
-            header = (f"{time.strftime('%H:%M:%S')}  interval={interval:g}s"
-                      + (f"  PROBE={probe_interval:g}s" if probe_interval else "")
-                      + f"  processes={len(servers)}  uptime {fmt_duration(time.time() - start_ts)}")
+            header = (f"{time.strftime('%H:%M:%S')} ·  interval={interval:g}s"
+                      + (f" ·  PROBE={probe_interval:g}s" if probe_interval else "")
+                      + f" ·  processes={len(servers)} ·  strata-top uptime {fmt_duration(time.time() - start_ts)}")
             stdscr.addnstr(0, 0, header, w - 1, curses.A_BOLD)
-            stdscr.addnstr(1, 0, sep_char * (w - 1), w - 1, curses.A_DIM)
             if help_mode:
+                stdscr.addnstr(1, 0, sep_char * (w - 1), w - 1, curses.A_DIM)
                 # help page: English field descriptions; r:return at the bottom
                 y = 2
                 for text, key in help_lines():
@@ -905,6 +1001,9 @@ def run_tui(servers: list[ServerCfg], interval: float,
                 footer = (f"q/Ctrl-C:quit · r:return · strata-top v{__version__}"
                           f" · (c) 2026 DocWeyr · MIT")
             else:
+                # row 1: host-wide RAM/CPU (quantitative, no graphics); separator moves to row 2
+                stdscr.addnstr(1, 0, host_line_text(host_mon.sample()), w - 1, 0)
+                stdscr.addnstr(2, 0, sep_char * (w - 1), w - 1, curses.A_DIM)
                 latest = collector.latest()
                 # chart height: explicit --chart-h override, else auto-fit.
                 # Per panel: 6 fixed rows (identity, state, stats+bar, prefill/gen,
@@ -914,12 +1013,12 @@ def run_tui(servers: list[ServerCfg], interval: float,
                 if chart_h_pref is not None:
                     chart_h = max(0, chart_h_pref)
                 else:
-                    chart_h = (h - 3) // len(servers) - fixed_rows - 2
+                    chart_h = (h - 4) // len(servers) - fixed_rows - 2
                     chart_h = min(8, max(0, chart_h))
                     if chart_h < 2:
                         chart_h = 0
                 per_panel = fixed_rows + (chart_h + 1 if chart_h >= 2 else 0) + 1
-                y = 2
+                y = 3
                 for i, srv in enumerate(servers):
                     if y + per_panel - 1 > h - 1:
                         break
