@@ -677,7 +677,7 @@ def _row_last(snap: Snapshot) -> tuple[str, Any]:
     """Row 6: last completed request — TTFT · drafts · hit · avg last · ctx.
 
     Returns (text, color) where color is a list of (text, color-key)
-    segments: 'avg last' and 'ctx' render yellow, the rest stays dim.
+    segments: 'avg last' and 'ctx' render green, the rest stays dim.
     """
     req = snap.last_request
     if req:
@@ -698,7 +698,7 @@ def _row_last(snap: Snapshot) -> tuple[str, Any]:
     ctx = _context_fill(snap)
     if ctx == "—":
         ctx = "ctx —"  # keep the field label visible when the engine reports nothing
-    segments = [(head, "dim"), (avg, "yellow"), (" · ", "dim"), (ctx, "yellow")]
+    segments = [(head, "dim"), (avg, "green"), (" · ", "dim"), (ctx, "green")]
     return "".join(t for t, _ in segments), segments
 
 
@@ -724,8 +724,12 @@ def _context_fill(snap: Snapshot) -> str:
     return f"ctx {fmt_num(used)}/{fmt_num(max_ctx)} ({100.0 * used / max_ctx:.0f}%)"
 
 
-def _row_totals(snap: Snapshot) -> tuple[str, str]:
-    """Row 7: cumulative totals + MoE expert cache (bottom row)."""
+def _row_totals(snap: Snapshot) -> tuple[str, Any]:
+    """Row 7: cumulative totals + MoE expert cache (bottom row).
+
+    Same segment contract as _row_last: 'avg total' renders yellow,
+    the rest of the row stays dim.
+    """
     totals = snap.totals
     out_tok = totals.get("output_tokens") or 0
     decode_ms = totals.get("decode_ms") or 0
@@ -734,13 +738,15 @@ def _row_totals(snap: Snapshot) -> tuple[str, str]:
     cc_prompt = cc.get("prompt_tokens") or 0
     cc_reused = cc.get("reused_tokens") or 0
     reuse_pct = f"{100.0 * cc_reused / cc_prompt:.1f}%" if cc_prompt else "—"
-    line = (f"totals: {fmt_num(totals.get('requests'))} req"
-            f" · avg total {avg_toks} t/s · cache {reuse_pct}")
+    head = f"totals: {fmt_num(totals.get('requests'))} req · "
+    avg = f"avg total {avg_toks} t/s"
+    tail = f" · cache {reuse_pct}"
     slots, total = snap.engine.get("expert_slots"), snap.engine.get("experts")
     if slots is not None and total:
-        line += (f" ·  Experts in VRAM {fmt_num(slots)}/{fmt_num(total)}"
+        tail += (f" ·  Experts in VRAM {fmt_num(slots)}/{fmt_num(total)}"
                  f" ({100.0 * slots / total:.0f}%)")
-    return line, "dim"
+    segments = [(head, "dim"), (avg, "yellow"), (tail, "dim")]
+    return "".join(t for t, _ in segments), segments
 
 
 def panel_lines(srv: ServerCfg, snap: Snapshot | None,

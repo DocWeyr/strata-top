@@ -152,8 +152,8 @@ state=generating ·  q=0 ·  util=37% ·  VRAM 39.0/40.0G ·  35°C ·  184W · 
 -60s······································································now
 tok/s |████████████████░░░░░░░░░░|  120.0/220 · avg now 126.3              <- throughput + bar
 prefill 11.0 t/s · prefill-max 6,762.2 t/s · gen 91/500 · 1.1s             <- request progress
-TTFT 0.4s · drafts 72% · hit 0.996 · avg last: 120.3 t/s · ctx 87,417/350,000 (25%)        <- last completed request (avg last + ctx in yellow)
-totals: 248 req · avg total 136.0 t/s · cache 97.9% ·  Experts in VRAM 8,383/10,240 (82%)           <- lifetime totals
+TTFT 0.4s · drafts 72% · hit 0.996 · avg last: 120.3 t/s · ctx 87,417/350,000 (25%)        <- last completed request (avg last + ctx in green)
+totals: 248 req · avg total 136.0 t/s · cache 97.9% ·  Experts in VRAM 8,383/10,240 (82%)           <- lifetime totals (avg total in yellow)
 ```
 
 Press `h` in the TUI for the full English description of every field.
