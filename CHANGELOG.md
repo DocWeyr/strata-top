@@ -22,6 +22,15 @@ Repository: <https://github.com/DocWeyr/strata-top>
   idle (previously dim/white), matching the cyan idle chart. Busy rows
   stay green; only the idle case changed.
 
+### Fixed
+
+- Documentation screenshots: braille chart glyphs (U+2800–U+28FF) rendered
+  as `.notdef` boxes because DejaVu Sans Mono has no braille coverage.
+  `docs/screenshot-main.png` and `docs/screenshot-help.png` are regenerated
+  with real terminal colors (green busy / cyan idle / yellow accents) and
+  real braille glyphs (FreeMono fallback for the braille range, identical
+  9 px cell width).
+
 ## [1.0] - 2026-12-10
 
 ### Added
