@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Repository: <https://github.com/DocWeyr/strata-top>
 
+## [1.2] - 2026-12-14
+
+### Added
+
+- **Split (framed) layout** — new default at terminal width ≥ 80 columns:
+  the tok/s braille chart is narrowed to half the panel and placed in a box
+  titled `┌─ Port:<port> · <ROLE> ─┐` (title in the top border, Strata-Monitor
+  style). The classic full-width layout from v1.1 remains available as a
+  fallback below 80 columns or when the chart is disabled.
+- **Engine box** beside the chart: model name + GPU index (yellow), state ·
+  queue · uptime and per-GPU telemetry (util · VRAM · temp · power; red at
+  ≥ 85 °C / stale). On a short box the content priority is GPU > model >
+  state > telemetry, with the GPU line shown above the model name.
+- **Four momentary stat boxes** below the chart: **speed** (tok/s bar vs.
+  session peak spanning the full box width, plus current/peak and avg-now),
+  **request** (prefill · prefill-max · gen · elapsed), **last request**
+  (TTFT · drafts · hit · avg last · ctx) and **totals** (req · cache ·
+  avg total · Experts). Box widths derive from a single source of truth
+  (`_stat_widths`) so the chart box aligns vertically with the row beneath.
+- **`t` key** — toggles between the framed (table) and the classic (text)
+  layout; shown as `t:table/text` in the footer menu and on the help page.
+- **Status bars** — the top two rows (row 0: clock · uptime; row 1:
+  interval · processes · RAM · CPU) and the bottom menu bar render as
+  full-width black-on-cyan highlights with the top rows centred; an
+  `A_REVERSE` fallback applies when colours are unavailable.
+- New rendering helpers: `_split_header`, `_engine_box_rows`, `_stat_boxes`,
+  `_stat_widths` and `_center_bar`.
+
+### Changed
+
+- Top header reorganised: clock + uptime on row 0; interval · processes ·
+  RAM · CPU on row 1.
+- Footer menu: `t:table/text` precedes `h:help`.
+
 ## [1.1] - 2026-12-14
 
 ### Changed

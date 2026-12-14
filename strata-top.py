@@ -9,7 +9,7 @@ Zero third-party dependencies (curses + urllib + nvidia-smi). Python 3.9+
 (3.11+ recommended).
 
 Usage:
-  strata-top.py                  TUI (quit: q/Ctrl-C · help: h · back: r)
+  strata-top.py                  TUI (quit: q/Ctrl-C · help: h · back: r · view: t)
   strata-top.py --version        print version and exit
   strata-top.py --once           single plain-text snapshot (scripts/cron)
   strata-top.py --json           single JSON dump
@@ -22,7 +22,7 @@ Usage:
 API keys are read at startup from the Strata config JSONs (single source of
 truth) and are never logged nor passed on the command line.
 
-Version 1.0 · Author: DocWeyr · 2026-12-10
+Version 1.2 · Author: DocWeyr · 2026-12-14
 Copyright (c) 2026 DocWeyr — MIT License (see the LICENSE file).
 Companion tool for the Strata inference server (https://github.com/Niko1221/Strata);
 independent project, not affiliated with Strata.
@@ -46,7 +46,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-__version__ = "1.1"
+__version__ = "1.2"
 
 LOG_PATH = os.environ.get("STRATA_TOP_LOG", "/var/log/strata-top.log")  # override log target via STRATA_TOP_LOG=/path/to/file
 HISTORY_LEN = 600  # ring-buffer samples per server (1 Hz -> 10 min)
@@ -73,6 +73,13 @@ _MIN_TERM_W = 40
 _MIN_TERM_H = 10
 
 _GPU_STALE_S = 10.0         # GPU telemetry older than this gets a "(stale Ns)" marker
+
+# Split layout (wide terminals): the tok/s chart sits in a box titled
+# 'Port:<port> · <role>' exactly as wide as the speed+request stat boxes
+# below it; an Engine box (model identity + state-row telemetry) takes the
+# rest. Stat boxes below carry the transient data — Strata-Monitor concept,
+# titles INSIDE the top borders.
+_MIN_SPLIT_W = 80           # below this terminal width panels stay full-width
 
 log = logging.getLogger("strata-top")
 
@@ -131,6 +138,12 @@ def host_line_text(host: tuple[float | None, float | None, float | None]) -> str
            if ram_used is not None and ram_total else "--")
     cpu_s = f"{cpu:.1f}%" if cpu is not None else "--"
     return f"RAM {ram} · CPU {cpu_s}"
+
+
+def _center_bar(text: str, width: int) -> str:
+    """Center text within a full-width status bar (space-padded)."""
+    x0 = max(0, (width - len(text)) // 2)
+    return (" " * x0 + text).ljust(width)
 
 
 # --------------------------------------------------------------------------
@@ -574,6 +587,267 @@ def render_braille(values: list[float], height: int, width: int,
     return rows
 
 
+def _box_chars(charset: str) -> tuple[str, str, str, str, str, str]:
+    """(top-left, horizontal, top-right, vertical, bottom-left, bottom-right)."""
+    if charset is SPARK_UNICODE:
+        return "┌", "─", "┐", "│", "└", "┘"
+    return "+", "-", "+", "|", "+", "+"
+
+
+def _engine_box_rows(srv: ServerCfg, live: dict[str, Any], gpu: GpuStat | None,
+                     snap: Snapshot | None, busy: bool, side_w: int, box_h: int,
+                     charset: str) -> list[list[tuple[str, str]]]:
+    """Right-hand box of the split header ("Engine"): the rest of the identity
+    row — GPU and model name (yellow, GPU first) — plus the state-row
+    telemetry (green busy / cyan idle). Exactly box_h rows of segment lists,
+    each padded to side_w columns.
+
+    Content priority when the box is too short: GPU > model > state >
+    telemetry.
+    """
+    tl, hz, tr, vt, bl, br = _box_chars(charset)
+    key = "green" if busy else "cyan"
+    inner = side_w - 3  # text width between "│ " and " │"
+
+    def row(segs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        """vt + ' ' + segs + pad + vt — exactly side_w columns (tail clipped)."""
+        out: list[tuple[str, str]] = []
+        budget = inner
+        for text, k in segs:
+            if budget <= 0:
+                break
+            if len(text) > budget:
+                text = text[:budget]
+            out.append((text, k))
+            budget -= len(text)
+        out.append((" " * budget + vt, "dim"))
+        return [(vt + " ", "dim")] + out
+
+    title = "Engine"
+    top = [(f"{tl}{hz} {title} ", "dim"),
+           (hz * max(0, side_w - 5 - len(title)) + tr, "dim")]
+    bottom = [(f"{bl}{hz * (side_w - 2)}{br}", "dim")]
+
+    content: list[list[tuple[str, str]]] = []
+    if gpu is None:
+        content.append(row([("(nvidia-smi unavailable)", "dim")]))
+    else:
+        content.append(row([(f"[GPU{gpu.index} {gpu.name}]", "yellow")]))
+    content.append(row([(srv.model_name, "yellow")]))
+    since = snap.totals.get("since") if snap else None
+    state = str(live.get("state") or "idle") if live else "idle"
+    up = fmt_duration(time.time() - since if since else None)
+    content.append(row([(f"state={state} · q={fmt_num(live.get('queued'))} · up {up}",
+                         key)]))
+    if gpu is not None:
+        vram = (f"{gpu.mem_used_mib / 1024:.1f}/{gpu.mem_total_mib / 1024:.1f}G"
+                if gpu.mem_used_mib is not None and gpu.mem_total_mib else "—")
+        pwr = f"{gpu.power_w:.0f}W" if gpu.power_w is not None else "—"
+        telem = (f"util={fmt_num(gpu.util)}% · VRAM {vram} · "
+                 f"{fmt_num(gpu.temp_c)}°C · {pwr}")
+        age = time.time() - gpu.ts
+        stale = age > _GPU_STALE_S
+        if stale:
+            telem += f" · (stale {age:.0f}s)"
+        telem_key = ("red" if stale or
+                     (gpu.temp_c is not None and gpu.temp_c >= 85) else key)
+        content.append(row([(telem, telem_key)]))
+    room = max(0, box_h - 2)
+    shown = content[:room]
+    rows = [top] + shown
+    rows += [row([])] * (room - len(shown))
+    rows.append(bottom)
+    return rows
+
+
+def _split_header(srv: ServerCfg, live: dict[str, Any], gpu: GpuStat | None,
+                  snap: Snapshot | None, vals: list[float],
+                  samples: list[tuple[float, float]], width: int, charset: str,
+                  chart_h: int, busy: bool,
+                  interval: float) -> list[list[tuple[str, Any]]]:
+    """Split-layout header: the braille tok/s chart inside a box titled
+    'Port:<port> · <role>' — exactly as wide as the speed+request stat boxes
+    below it — next to the Engine box (right).
+
+    Returns chart_h + 3 rows (top border, chart_h body rows, time axis, bottom
+    border), each a segment list. The Engine box (_engine_box_rows) shares the
+    same height, so the header costs no rows beyond the classic chart+axis.
+    """
+    tl, hz, tr, vt, bl, br = _box_chars(charset)
+    chart_key = "green" if busy else "cyan"
+    sw = _stat_widths(width)
+    chart_box_w = sw[0] + 1 + sw[1]         # aligns with speed+request below
+    side_w = width - 2 - chart_box_w        # Engine box takes the rest
+    engine_rows = _engine_box_rows(srv, live, gpu, snap, busy, side_w,
+                                   chart_h + 3, charset)
+    inner = chart_box_w - 3
+    y_label_w = 6
+    chart_w = max(10, inner - y_label_w)
+    vmax_win = max(vals) if vals else 0.0
+    cvmax = max(vmax_win, _MIN_CHART_VMAX)
+    if charset is SPARK_UNICODE:
+        body = render_braille(vals, chart_h, chart_w, cvmax)
+    else:
+        body = [line[y_label_w:] for line in
+                render_area(vals, chart_h, chart_w, charset)]
+    rows: list[list[tuple[str, Any]]] = []
+    title = f"Port:{srv.port} · {srv.role}"
+    max_title = max(1, chart_box_w - 6)
+    if len(title) > max_title:
+        title = title[:max_title]
+    top = [(f"{tl}{hz} {title} ", "dim"),
+           (hz * max(0, chart_box_w - 5 - len(title)) + tr, "dim")]
+    rows.append(top + [(" ", "dim")] + engine_rows[0])
+    for i, line in enumerate(body):
+        if i == 0:
+            label = f"{cvmax:>5.0f} "
+        elif i == len(body) - 1:
+            label = f"{0:>5} "
+        else:
+            label = " " * y_label_w
+        text = (label + line)[:inner]
+        rows.append([(vt + " ", "dim"), (text.ljust(inner), chart_key),
+                     (vt, "dim"), (" ", "dim")] + engine_rows[1 + i])
+    shown = samples[-chart_w * 2:]
+    cap = chart_w * 2
+    if len(shown) >= cap and len(shown) >= 2:
+        window_s = int(shown[-1][0] - shown[0][0])
+    else:
+        # render_braille zero-pads the left when history is shorter than
+        # the window; label the axis with the FULL window it displays.
+        window_s = int((cap - 1) * interval)
+    left_lab = f"-{window_s}s"
+    axis = (left_lab + "·" * max(0, inner - len(left_lab) - 3) + "now")[:inner]
+    rows.append([(vt + " ", "dim"), (axis.ljust(inner), "dim"),
+                 (vt, "dim"), (" ", "dim")] + engine_rows[chart_h + 1])
+    rows.append([(f"{bl}{hz * (chart_box_w - 2)}{br}", "dim"),
+                 (" ", "dim")] + engine_rows[chart_h + 2])
+    return rows
+
+
+def _stat_widths(width: int) -> list[int]:
+    """Widths of the four stat boxes (speed, request, last request, totals).
+
+    The panel's usable width (width - 1) splits into four boxes plus three
+    single-column gaps; the remainder goes to the left boxes. Single source
+    of truth shared by _stat_boxes and _split_header, so the chart box can
+    align exactly with the speed+request boxes below it.
+    """
+    avail = width - 4
+    base = max(12, avail // 4)
+    return [base + (1 if i < avail - base * 4 else 0) for i in range(4)]
+
+
+def _stat_boxes(snap: Snapshot, live: dict[str, Any], width: int,
+                charset: str, busy: bool,
+                tok_max: float | None) -> list[list[tuple[str, Any]]]:
+    """Bottom row of the split layout: four bordered boxes with the transient
+    data — speed (tok/s bar), request (prefill/gen), last request, totals.
+
+    Returns 5 rows (top border, 3 content rows, bottom border), each a segment
+    list; box widths split the panel evenly (remainder to the left boxes).
+    """
+    tl, hz, tr, vt, bl, br = _box_chars(charset)
+    key = "green" if busy else "cyan"
+    widths = _stat_widths(width)
+
+    def content_row(bw: int, segs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        inner = bw - 3
+        out: list[tuple[str, str]] = []
+        budget = inner
+        for text, k in segs:
+            if budget <= 0:
+                break
+            if len(text) > budget:
+                text = text[:budget]
+            out.append((text, k))
+            budget -= len(text)
+        out.append((" " * budget, "dim"))
+        return [(vt + " ", "dim")] + out + [(vt, "dim")]
+
+    # --- speed: full-width tok/s bar (session-peak scale); the instantaneous
+    # value and the current-request mean sit on the rows below (v0.2.3).
+    cur = float(live.get("tok_s") or 0.0)
+    scale = float(tok_max or 0.0)
+    bar_w = max(6, widths[0] - 5)           # bar spans the full box inner width
+    speed = [
+        [("|", "dim"), (render_bar(cur, scale, bar_w, charset), key),
+         ("|", "dim")],
+        [(f"{cur:.1f}/{scale:.1f}", key)],
+        [("avg now ", "dim"), (fmt_num(live.get("tok_s_mean")), key)],
+    ]
+    # --- request: prefill / prefill-max / gen progress
+    prefill = live.get("prefill_tok_s_mean")
+    pmax = snap.prefill_max
+    request = [
+        [("prefill ", "dim"), (fmt_num(prefill, " t/s") if prefill else "—", key)],
+        [("prefill-max ", "dim"), (fmt_num(pmax, " t/s") if pmax else "—", key)],
+        [("gen ", "dim"),
+         (f"{fmt_num(live.get('generated'))}/{fmt_num(live.get('max_tokens'))}"
+          f" · {fmt_num(live.get('elapsed_s'), 's')}", key)],
+    ]
+    # --- last request: TTFT · drafts · hit · avg · ctx
+    req = snap.last_request
+    if req:
+        drafts_o = req.get("drafts_offered") or 0
+        drafts_a = req.get("drafts_accepted") or 0
+        draft_pct = f"{100.0 * drafts_a / drafts_o:.0f}%" if drafts_o else "—"
+        hit_rate = req.get("hit_rate")
+        hit_str = f"{hit_rate:.3f}" if hit_rate is not None else "—"
+        ttft_str = fmt_num(req.get("first_engine_token_s"), "s")
+        avg_str = fmt_num(req.get("decode_tok_s"))
+    else:
+        draft_pct = hit_str = ttft_str = avg_str = "—"
+    ctx = _context_fill(snap)
+    if ctx == "—":
+        ctx = "ctx —"
+    last = [
+        [("TTFT ", "dim"), (ttft_str, key), (" · drafts ", "dim"), (draft_pct, key)],
+        [("hit ", "dim"), (hit_str, key), (" · avg ", "dim"), (avg_str, "green")],
+        [(ctx, "green")],
+    ]
+    # --- totals: requests · cache · avg total · MoE experts
+    totals = snap.totals
+    out_tok = totals.get("output_tokens") or 0
+    decode_ms = totals.get("decode_ms") or 0
+    avg_toks = f"{1000.0 * out_tok / decode_ms:.1f}" if decode_ms else "—"
+    cc = snap.conv_cache
+    cc_prompt = cc.get("prompt_tokens") or 0
+    cc_reused = cc.get("reused_tokens") or 0
+    reuse_pct = f"{100.0 * cc_reused / cc_prompt:.1f}%" if cc_prompt else "—"
+    slots, total_e = snap.engine.get("expert_slots"), snap.engine.get("experts")
+    inner3 = widths[3] - 3
+    if slots is not None and total_e:
+        exp_short = f"Experts {fmt_num(slots)}/{fmt_num(total_e)}"
+        exp_full = f"{exp_short} ({100.0 * slots / total_e:.0f}%)"
+        exp_str = exp_full if len(exp_full) <= inner3 else exp_short
+    else:
+        exp_str = ""
+    totals_box = [
+        [(f"{fmt_num(totals.get('requests'))} req · cache ", "dim"), (reuse_pct, key)],
+        [("avg total ", "dim"), (f"{avg_toks} t/s", "yellow")],
+        [(exp_str, "dim")] if exp_str else [],
+    ]
+    boxes = [("speed", speed, widths[0]), ("request", request, widths[1]),
+             ("last request", last, widths[2]), ("totals", totals_box, widths[3])]
+    rows: list[list[tuple[str, Any]]] = []
+    for i in range(5):
+        segs: list[tuple[str, Any]] = []
+        for j, (title, lines, bw) in enumerate(boxes):
+            if j:
+                segs.append((" ", "dim"))
+            if i == 0:
+                t = title[:max(1, bw - 6)]
+                segs.append((f"{tl}{hz} {t} "
+                             + hz * max(0, bw - 5 - len(t)) + tr, "dim"))
+            elif i == 4:
+                segs.append((f"{bl}{hz * (bw - 2)}{br}", "dim"))
+            else:
+                segs.extend(content_row(bw, lines[i - 1]))
+        rows.append(segs)
+    return rows
+
+
 def _row_identity(srv: ServerCfg, gpu: GpuStat | None) -> tuple[str, str]:
     """Row 1: identity only — kept short so the window can be narrow."""
     return (f"Port:{srv.port} ·  {srv.role} ·  {srv.model_name} ·  [GPU{srv.gpu_index}"
@@ -606,7 +880,7 @@ def _row_state(live: dict[str, Any], gpu: GpuStat | None, busy: bool,
 
 def _chart_rows(vals: list[float], samples: list[tuple[float, float]],
                 width: int, charset: str, chart_h: int, busy: bool,
-                interval: float) -> list[tuple[str, str]]:
+                interval: float) -> list[tuple[str, Any]]:
     """nvtop-style chart: braille smooth area (unicode) or block fallback,
     plus a per-panel time axis underneath (left = oldest shown, right = now)."""
     y_label_w = 6
@@ -617,9 +891,9 @@ def _chart_rows(vals: list[float], samples: list[tuple[float, float]],
     if charset is SPARK_UNICODE:
         body = render_braille(vals, chart_h, chart_w, cvmax)
     else:
-        body = [row[y_label_w:] for row in
+        body = [line[y_label_w:] for line in
                 render_area(vals, chart_h, chart_w, charset)]
-    rows: list[tuple[str, str]] = []
+    rows: list[tuple[str, Any]] = []
     for i, line in enumerate(body):
         if i == 0:
             label = f"{cvmax:>5.0f} "
@@ -752,7 +1026,8 @@ def _row_totals(snap: Snapshot) -> tuple[str, Any]:
 def panel_lines(srv: ServerCfg, snap: Snapshot | None,
                 samples: list[tuple[float, float]], gpu: GpuStat | None,
                 width: int, charset: str, chart_h: int,
-                interval: float = 1.0) -> list[tuple[str, Any]]:
+                interval: float = 1.0,
+                force_split: bool | None = None) -> list[tuple[str, Any]]:
     """Return (text, color-key) rows for one server panel.
 
     The color-key is either a single key from COLOR_KEYS or a list of
@@ -768,8 +1043,15 @@ def panel_lines(srv: ServerCfg, snap: Snapshot | None,
       6. last request     TTFT … · drafts … · hit … · avg last: … t/s · ctx 10,857/300,000 (4%)
       7. totals           totals: … req · avg total … t/s · cache … · Experts in VRAM 2,336/10,240 (23%)
 
-    Each row is built by a dedicated _row_*/_chart_rows helper; this function
-    only orchestrates (maintainability).
+    Split layout (chart_h >= 2; auto when width >= _MIN_SPLIT_W, or forced
+    with the t key via force_split): the chart sits in a
+    box titled 'Port:<port> · <role>' exactly as wide as the speed+request
+    stat boxes below it; an Engine box (model identity in yellow + state-row
+    telemetry) takes the rest; four stat boxes below carry the transient data
+    (speed / request / last request / totals). Strata-Monitor style — titles
+    inside the borders.
+
+    Each row is built by a dedicated helper; this function only orchestrates.
     """
     if snap is None:
         return [(f"Port:{srv.port} ·  {srv.role} ·  {srv.model_name} ·  [starting…]", "dim")]
@@ -783,8 +1065,18 @@ def panel_lines(srv: ServerCfg, snap: Snapshot | None,
     busy = state not in ("idle", "", "None")
     vals = [v for _, v in samples]
 
-    rows: list[tuple[str, str]] = [_row_identity(srv, gpu),
-                                   _row_state(live, gpu, busy, snap.totals.get("since"))]
+    split_ok = width >= _MIN_SPLIT_W if force_split is None else force_split
+    if chart_h >= 2 and split_ok:
+        rows: list[tuple[str, Any]] = []
+        for seg_row in _split_header(srv, live, gpu, snap, vals, samples,
+                                     width, charset, chart_h, busy, interval):
+            rows.append(("", seg_row))
+        for seg_row in _stat_boxes(snap, live, width, charset, busy, snap.tok_max):
+            rows.append(("", seg_row))
+        return rows
+
+    rows = [_row_identity(srv, gpu),
+            _row_state(live, gpu, busy, snap.totals.get("since"))]
     if chart_h >= 2:
         rows.extend(_chart_rows(vals, samples, width, charset, chart_h,
                                 busy, interval))
@@ -829,6 +1121,11 @@ def help_lines() -> list[tuple[str, str]]:
     add("req·avg", "requests served · lifetime mean decode speed", indent=2)
     add("cache", "prompt/KV-cache reuse % (tokens served from cache)", indent=2)
     add("Experts", "MoE expert-cache slots in VRAM / total (%)", indent=2)
+    rows.append((f"split layout (width >= {_MIN_SPLIT_W}): chart box aligns with speed+request below", "yellow"))
+    add("chart box", "braille tok/s chart in a box titled 'Port:<port> · <role>'", indent=2)
+    add("engine box", "right: GPU + model (yellow) · state · q · up · GPU telemetry", indent=2)
+    add("stat boxes", "below: speed · request (prefill/gen) · last request · totals", indent=2)
+    add("t key", "toggle text (classic) / table (boxed) view", indent=2)
     return rows
 
 
@@ -982,11 +1279,27 @@ def run_tui(servers: list[ServerCfg], interval: float,
             for i, key in enumerate(COLOR_KEYS, start=1):
                 curses.init_pair(i, color_map[key], -1)
                 pairs[key] = curses.color_pair(i)
+            # Footer status bar: black on cyan — high contrast on the user's
+            # terminal (white rendered grayish, yellow judged too aggressive).
+            # NB: init_pair() returns None in Python's curses — the drawable
+            # attribute comes from color_pair(), same pattern as above.
+            _footer_pair = len(COLOR_KEYS) + 1
+            curses.init_pair(_footer_pair, curses.COLOR_BLACK,
+                             curses.COLOR_CYAN)
+            pairs["footer"] = curses.color_pair(_footer_pair)
+            # Header status bars: black on cyan — same combo as the footer.
+            _header_pair = _footer_pair + 1
+            curses.init_pair(_header_pair, curses.COLOR_BLACK,
+                             curses.COLOR_CYAN)
+            pairs["header"] = curses.color_pair(_header_pair)
 
         help_mode = False  # False = generation view, True = help page
+        force_split: bool | None = None  # None = auto (width >= _MIN_SPLIT_W); t toggles
+        split_shown = False  # what draw() last rendered — the t toggle flips this
         host_mon = HostStats()
 
         def draw() -> None:
+            nonlocal split_shown
             stdscr.erase()
             h, w = stdscr.getmaxyx()
             if w < _MIN_TERM_W or h < _MIN_TERM_H:
@@ -1002,10 +1315,13 @@ def run_tui(servers: list[ServerCfg], interval: float,
                 stdscr.refresh()
                 return
             sep_char = "─" if charset is SPARK_UNICODE else "-"
-            header = (f"{time.strftime('%H:%M:%S')} ·  interval={interval:g}s"
-                      + (f" ·  PROBE={probe_interval:g}s" if probe_interval else "")
-                      + f" ·  processes={len(servers)} ·  strata-top uptime {fmt_duration(time.time() - start_ts)}")
-            stdscr.addnstr(0, 0, header, w - 1, curses.A_BOLD)
+            # Row 0: clock + uptime (both views). No A_BOLD — bold black
+            # renders as gray on the user's terminal; plain black on cyan
+            # keeps full contrast.
+            head_attr = pairs.get("header", curses.A_REVERSE)
+            clock_line = (f"{time.strftime('%H:%M:%S')} ·  strata-top uptime "
+                          f"{fmt_duration(time.time() - start_ts)}")
+            stdscr.addnstr(0, 0, _center_bar(clock_line, w - 1), w - 1, head_attr)
             if help_mode:
                 stdscr.addnstr(1, 0, sep_char * (w - 1), w - 1, curses.A_DIM)
                 # help page: English field descriptions; r:return at the bottom
@@ -1018,23 +1334,35 @@ def run_tui(servers: list[ServerCfg], interval: float,
                 footer = (f"q/Ctrl-C:quit · r:return · strata-top v{__version__}"
                           f" · (c) 2026 DocWeyr · MIT")
             else:
-                # row 1: host-wide RAM/CPU (quantitative, no graphics); separator moves to row 2
-                stdscr.addnstr(1, 0, host_line_text(host_mon.sample()), w - 1, 0)
+                # row 1: interval · [PROBE] · processes · RAM/CPU; separator on row 2
+                info_line = (f"interval={interval:g}s"
+                             + (f" ·  PROBE={probe_interval:g}s"
+                                if probe_interval else "")
+                             + f" ·  processes={len(servers)}"
+                             + f" ·  {host_line_text(host_mon.sample())}")
+                stdscr.addnstr(1, 0, _center_bar(info_line, w - 1), w - 1,
+                               head_attr)
                 stdscr.addnstr(2, 0, sep_char * (w - 1), w - 1, curses.A_DIM)
                 latest = collector.latest()
                 # chart height: explicit --chart-h override, else auto-fit.
-                # Per panel: 6 fixed rows (identity, state, stats+bar, prefill/gen,
-                # last, totals) + (chart_h + 1 time-axis rows when charted) + 1 separator;
-                # all panels must fit above the footer (row h-1).
-                fixed_rows = 6  # identity, state+gpu, stats+bar, prefill/gen, last, totals
+                # Classic per panel: 6 fixed rows + (chart_h + 1 axis rows when
+                # charted) + 1 separator = chart_h + 8. Split per panel: header
+                # box (chart_h + 3) + stat boxes (5) = chart_h + 8 — same budget.
+                # All panels must fit above the footer (row h-1).
                 if chart_h_pref is not None:
                     chart_h = max(0, chart_h_pref)
                 else:
-                    chart_h = (h - 4) // len(servers) - fixed_rows - 2
+                    chart_h = (h - 4) // len(servers) - 8
                     chart_h = min(8, max(0, chart_h))
                     if chart_h < 2:
                         chart_h = 0
-                per_panel = fixed_rows + (chart_h + 1 if chart_h >= 2 else 0) + 1
+                split_active = chart_h >= 2 and (
+                    w >= _MIN_SPLIT_W if force_split is None else force_split)
+                split_shown = split_active
+                if split_active:
+                    per_panel = chart_h + 8   # header box + stat boxes
+                else:
+                    per_panel = 6 + (chart_h + 1 if chart_h >= 2 else 0) + 1
                 y = 3
                 for i, srv in enumerate(servers):
                     if y + per_panel - 1 > h - 1:
@@ -1043,7 +1371,7 @@ def run_tui(servers: list[ServerCfg], interval: float,
                     samples = collector.samples(i, 2 * (w - 6))
                     gpu = gpu_mon.get(srv.gpu_index)
                     for text, key in panel_lines(srv, snap, samples, gpu, w, charset,
-                                                 chart_h, interval):
+                                                 chart_h, interval, force_split):
                         if isinstance(key, list):
                             # multi-segment row: paint each (text, color) pair
                             # left to right until the row is full
@@ -1057,12 +1385,18 @@ def run_tui(servers: list[ServerCfg], interval: float,
                         else:
                             stdscr.addnstr(y, 0, text, w - 1, pairs.get(key, 0))
                         y += 1
+                    if split_active:
+                        continue  # box borders already separate the panels
                     # separator after each panel (between panels + bottom border)
                     stdscr.addnstr(y, 0, sep_char * (w - 1), w - 1, curses.A_DIM)
                     y += 1
-                footer = (f"q/Ctrl-C:quit · h:help · strata-top v{__version__}"
+                footer = (f"q/Ctrl-C:quit · t:table/text · h:help"
+                          f" · strata-top v{__version__}"
                           f" · (c) 2026 DocWeyr · MIT")
-            stdscr.addnstr(h - 1, 0, footer, w - 1, curses.A_DIM)
+            # Status bar: light background + dark text, padded to the row so
+            # the highlight spans the full width. No-color fallback: reverse.
+            stdscr.addnstr(h - 1, 0, footer.ljust(w - 1), w - 1,
+                           pairs.get("footer", curses.A_REVERSE))
             stdscr.refresh()
 
         next_draw = 0.0
@@ -1079,6 +1413,11 @@ def run_tui(servers: list[ServerCfg], interval: float,
                 next_draw = 0.0  # redraw immediately on mode switch
             elif ch in (ord("r"), ord("R")):
                 help_mode = False
+                next_draw = 0.0
+            elif ch in (ord("t"), ord("T")):
+                # Toggle text (classic) <-> table (boxed) view; flip based on
+                # what is currently shown (auto or forced).
+                force_split = not split_shown
                 next_draw = 0.0
             elif ch == curses.KEY_RESIZE:
                 next_draw = 0.0
