@@ -1,4 +1,6 @@
 __pycache__/
 *.pyc
+# screenshot tooling venv (tools/capture_color.py) — local, never committed
+.venv/
 # real server list (local machine paths) — NEVER commit; repo ships strata-top.json.sample
 strata-top.json

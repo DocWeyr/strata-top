@@ -7,7 +7,30 @@ needed to run strata-top itself.
 |---|---|---|
 | `capture_tui.py` | Python 3 + `pyte` (0.8.2) | runs the TUI in a PTY at a fixed size, emulates the terminal, dumps the screen as plain text |
 | `render_tui_png.py` | Python 3 + Pillow | renders a captured text screen to PNG (GitHub-dark theme, DejaVu Sans Mono) |
+| `capture_color.py` | Python 3 + `pyte` (0.8.2) + Pillow | runs the TUI in a PTY and renders a **color** PNG — real terminal colors (green busy / cyan idle / yellow accents) and real braille chart glyphs (FreeMono fallback; DejaVu Sans Mono has no U+2800–U+28FF coverage). Also writes a JSON screen dump (`<out>.json`) so the PNG can be re-rendered without re-capturing. This is what the v1.1 `docs/screenshot-*.png` were generated with. |
 | `demo_traffic.sh` | bash + curl + python3 | **demo traffic generator** — sends short chat requests (~85 s, every 7 s per server) to the monitored servers so the 1 Hz history charts show live generations |
+
+## Color screenshots (`capture_color.py`)
+
+The v1.1 docs screenshots are color renders. Recreate them with the
+persistent venv (git-ignored, lives at `tools/.venv`):
+
+```bash
+# one-off setup (already done on this machine):
+python3 -m venv /opt/strata-top/tools/.venv
+/opt/strata-top/tools/.venv/bin/pip install pyte==0.8.2 pillow
+
+# demo traffic in the background, then capture the main view:
+STRATA_KEY_CONFIG=/path/to/strata-config.json bash tools/demo_traffic.sh &
+/opt/strata-top/tools/.venv/bin/python tools/capture_color.py /tmp/main-color.png 220
+
+# help page (sends 'h' after 10 s):
+/opt/strata-top/tools/.venv/bin/python tools/capture_color.py /tmp/help-color.png 14 110 45 help
+```
+
+Each run also writes `<out>.json` — the raw screen (text + per-char color
+names) — so the PNG can be re-rendered with different fonts or sizes
+without re-capturing the live TUI.
 
 ## Regenerating the screenshots
 
