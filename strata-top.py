@@ -46,7 +46,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-__version__ = "1.0"
+__version__ = "1.1"
 
 LOG_PATH = os.environ.get("STRATA_TOP_LOG", "/var/log/strata-top.log")  # override log target via STRATA_TOP_LOG=/path/to/file
 HISTORY_LEN = 600  # ring-buffer samples per server (1 Hz -> 10 min)
@@ -601,7 +601,7 @@ def _row_state(live: dict[str, Any], gpu: GpuStat | None, busy: bool,
     else:
         line += " ·  (nvidia-smi unavailable)"
     line += f" ·  up {fmt_duration(time.time() - since if since else None)}"
-    return line, ("green" if busy else "dim")
+    return line, ("green" if busy else "cyan")
 
 
 def _chart_rows(vals: list[float], samples: list[tuple[float, float]],
@@ -658,7 +658,7 @@ def _row_throughput(live: dict[str, Any], tok_max: float | None,
     cur = float(tok_s) if tok_s else 0.0
     return (f"tok/s |{render_bar(cur, bar_scale, bar_w, charset)}| "
             f"{cur:6.1f}/{bar_scale:.1f} · avg now {fmt_num(mean)}",
-            "green" if busy else "dim")
+            "green" if busy else "cyan")
 
 
 def _row_progress(snap: Snapshot) -> tuple[str, str]:

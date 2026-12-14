@@ -20,7 +20,7 @@ with the Strata project.
 - **Any number of servers** — the monitored list lives in an editable JSON file
   (`strata-top.json`); 1, 3, 6, 10 servers all work. Nothing is hard-coded.
 
-Version: **v1.0**
+Version: **v1.1**
 
 Author: **DocWeyr** · Copyright (c) 2026 DocWeyr (2026-12-10) · License: **MIT** — see `LICENSE`.
 Companion tool for [Strata](https://github.com/Niko1221/Strata) — independent, not affiliated.
@@ -315,4 +315,4 @@ v0.8 (2026-12-09) is the first GitHub Release.
 
 ---
 
-*strata-top v1.0 — zero-dependency Strata monitor. Copyright (c) 2026 DocWeyr · MIT License.*
+*strata-top v1.1 — zero-dependency Strata monitor. Copyright (c) 2026 DocWeyr · MIT License.*

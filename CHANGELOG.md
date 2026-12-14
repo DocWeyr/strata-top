@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Repository: <https://github.com/DocWeyr/strata-top>
 
-## [Unreleased]
+## [1.1] - 2026-12-14
 
 ### Changed
 
@@ -17,6 +17,10 @@ Repository: <https://github.com/DocWeyr/strata-top>
   `avg total` on the totals row renders yellow — a panel row's color key
   may be a list of `(text, color)` segments painted left to right; the
   rest of each row stays dim. Help page (`h`) updated to match.
+- Idle state is now visually consistent across the panel: the `state=…`
+  row and the `tok/s` speedometer row render **cyan** when the engine is
+  idle (previously dim/white), matching the cyan idle chart. Busy rows
+  stay green; only the idle case changed.
 
 ## [1.0] - 2026-12-10
 
