@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Repository: <https://github.com/DocWeyr/strata-top>
 
+## [Unreleased]
+
+### Changed
+
+- Last-request row reordered to `TTFT … · drafts … · hit … · avg last: … t/s · ctx …`
+  (was `avg last: … · TTFT … · drafts … · hit … · ctx …`).
+- `avg last` and `ctx` on that row now render yellow — a panel row's color
+  key may be a list of `(text, color)` segments painted left to right; the
+  rest of the row stays dim. Help page (`h`) updated to match.
+
 ## [1.0] - 2026-12-10
 
 ### Added

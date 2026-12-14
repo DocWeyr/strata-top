@@ -673,8 +673,12 @@ def _row_progress(snap: Snapshot) -> tuple[str, str]:
             f" · {fmt_num(live.get('elapsed_s'), 's')}", "dim")
 
 
-def _row_last(snap: Snapshot) -> tuple[str, str]:
-    """Row 6: last completed request, with the context-window fill (ctx) at the end."""
+def _row_last(snap: Snapshot) -> tuple[str, Any]:
+    """Row 6: last completed request — TTFT · drafts · hit · avg last · ctx.
+
+    Returns (text, color) where color is a list of (text, color-key)
+    segments: 'avg last' and 'ctx' render yellow, the rest stays dim.
+    """
     req = snap.last_request
     if req:
         drafts_o = req.get("drafts_offered") or 0
@@ -685,15 +689,17 @@ def _row_last(snap: Snapshot) -> tuple[str, str]:
         # distinction (all would render as "1.0")
         hit_rate = req.get("hit_rate")
         hit_str = f"{hit_rate:.3f}" if hit_rate is not None else "—"
-        line = (f"avg last: {fmt_num(req.get('decode_tok_s'), ' t/s')}"
-                f" · TTFT {fmt_num(req.get('first_engine_token_s'), 's')}"
-                f" · drafts {draft_pct} · hit {hit_str}")
+        head = (f"TTFT {fmt_num(req.get('first_engine_token_s'), 's')}"
+                f" · drafts {draft_pct} · hit {hit_str} · ")
+        avg = f"avg last: {fmt_num(req.get('decode_tok_s'), ' t/s')}"
     else:
-        line = "avg last: —"
+        head = "TTFT — · drafts — · hit — · "
+        avg = "avg last: —"
     ctx = _context_fill(snap)
-    if ctx:
-        line += f" ·  {ctx}"
-    return line, "dim"
+    if ctx == "—":
+        ctx = "ctx —"  # keep the field label visible when the engine reports nothing
+    segments = [(head, "dim"), (avg, "yellow"), (" · ", "dim"), (ctx, "yellow")]
+    return "".join(t for t, _ in segments), segments
 
 
 def _context_fill(snap: Snapshot) -> str:
@@ -740,8 +746,12 @@ def _row_totals(snap: Snapshot) -> tuple[str, str]:
 def panel_lines(srv: ServerCfg, snap: Snapshot | None,
                 samples: list[tuple[float, float]], gpu: GpuStat | None,
                 width: int, charset: str, chart_h: int,
-                interval: float = 1.0) -> list[tuple[str, str]]:
+                interval: float = 1.0) -> list[tuple[str, Any]]:
     """Return (text, color-key) rows for one server panel.
+
+    The color-key is either a single key from COLOR_KEYS or a list of
+    (text, color-key) segments painted left to right (row 6 uses this to
+    highlight 'avg last' and 'ctx' in yellow).
 
     Compact layout (6 fixed rows + chart + time axis):
       1. identity         Port:8000 ·  MAIN ·  model ·  [GPU0 A100]
@@ -749,7 +759,7 @@ def panel_lines(srv: ServerCfg, snap: Snapshot | None,
       3. chart (chart_h rows) + time axis (-Ns···now)
       4. stats + bar      tok/s |███| 120.0/142 · avg now …
       5. request progress prefill … t/s · prefill-max … t/s · gen …/… · …s
-      6. last request     avg last: … · TTFT … · drafts … · hit … · ctx 10,857/300,000 (4%)
+      6. last request     TTFT … · drafts … · hit … · avg last: … t/s · ctx 10,857/300,000 (4%)
       7. totals           totals: … req · avg total … t/s · cache … · Experts in VRAM 2,336/10,240 (23%)
 
     Each row is built by a dedicated _row_*/_chart_rows helper; this function
@@ -803,10 +813,11 @@ def help_lines() -> list[tuple[str, str]]:
     add("prefill", "prompt-processing speed of the current request")
     add("prefill-max", "highest prefill speed this session (resets on restart)")
     add("gen·elapsed", "tokens generated / max_tokens · seconds into the request")
-    rows.append(("avg last:   most recent completed request", "yellow"))
-    add("t/s·TTFT", "decode speed · time to first token (s)", indent=2)
+    rows.append(("last request: most recent completed request", "yellow"))
+    add("TTFT", "time to first token (s)", indent=2)
     add("drafts", "speculative-decoding acceptance rate (%)", indent=2)
     add("hit", "MoE expert-cache hit rate (0-1): VRAM vs RAM/SSD", indent=2)
+    add("avg last", "decode speed of the last completed request (t/s)", indent=2)
     add("ctx", "context-window fill: prompt+generated / max_context (%)", indent=2)
     rows.append(("totals:     cumulative since engine start", "yellow"))
     add("req·avg", "requests served · lifetime mean decode speed", indent=2)
@@ -1027,7 +1038,18 @@ def run_tui(servers: list[ServerCfg], interval: float,
                     gpu = gpu_mon.get(srv.gpu_index)
                     for text, key in panel_lines(srv, snap, samples, gpu, w, charset,
                                                  chart_h, interval):
-                        stdscr.addnstr(y, 0, text, w - 1, pairs.get(key, 0))
+                        if isinstance(key, list):
+                            # multi-segment row: paint each (text, color) pair
+                            # left to right until the row is full
+                            x = 0
+                            for seg_text, seg_key in key:
+                                if x >= w - 1:
+                                    break
+                                stdscr.addnstr(y, x, seg_text, w - 1 - x,
+                                               pairs.get(seg_key, 0))
+                                x += len(seg_text)
+                        else:
+                            stdscr.addnstr(y, 0, text, w - 1, pairs.get(key, 0))
                         y += 1
                     # separator after each panel (between panels + bottom border)
                     stdscr.addnstr(y, 0, sep_char * (w - 1), w - 1, curses.A_DIM)
