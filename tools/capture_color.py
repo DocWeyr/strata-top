@@ -4,9 +4,10 @@
 Usage: capture_color.py <out.png> [run_seconds] [cols] [rows] [mode]
   mode: main (default; runs with --probe 5) | help (sends 'h' after 10 s)
 
-Also writes <out>.json — a raw screen dump (text + foreground color name
-per character) so the PNG can be re-rendered with different fonts or
-settings without re-capturing the live TUI.
+Also writes <out>.json — a raw screen dump (text + per-character foreground
+AND background colour names) so the PNG can be re-rendered with different
+fonts or settings without re-capturing the live TUI. Backgrounds matter: the
+header/footer status bars are black-on-cyan fields padded with spaces.
 
 Dependencies: pyte + Pillow, e.g.
   python3 -m venv /opt/strata-top/tools/.venv
@@ -133,7 +134,15 @@ def render(screen: pyte.Screen, png_path: str, font_size: int = 15) -> None:
     line_h = int(font_size * 1.4)
     rows_txt = ["".join(ch.data for ch in screen.buffer[y].values())
                 for y in range(len(screen.buffer))]
-    while rows_txt and not rows_txt[-1].strip():
+
+    def _has_bg(y: int) -> bool:
+        return any(ch.bg != "default" for ch in screen.buffer[y].values())
+
+    # Drop trailing blank lines — but keep lines that carry a background
+    # colour: status bars are padded with spaces across the full width, so
+    # .strip() alone would eat them.
+    while (rows_txt and not rows_txt[-1].strip()
+           and not _has_bg(len(rows_txt) - 1)):
         rows_txt.pop()
     cw = font.getlength("M")
     w = int(cw * max((len(ln) for ln in rows_txt), default=1)) + 2 * pad
@@ -142,6 +151,15 @@ def render(screen: pyte.Screen, png_path: str, font_size: int = 15) -> None:
     d = ImageDraw.Draw(img)
     for y in range(len(rows_txt)):
         for x, ch in enumerate(screen.buffer[y].values()):
+            # Background FIRST, for every cell — including spaces. The
+            # header/footer status bars are black text on a cyan field
+            # padded to the full row width; ignoring ch.bg (or skipping
+            # space cells) makes the bars vanish into the dark page.
+            bg = ANSI.get(ch.bg, BG)
+            if bg != BG:
+                d.rectangle((pad + x * cw, pad + y * line_h,
+                             pad + (x + 1) * cw - 1, pad + (y + 1) * line_h - 1),
+                            fill=bg)
             data = ch.data
             if data == " ":
                 continue
@@ -173,6 +191,9 @@ if __name__ == "__main__":
         dump["lines"].append({
             "text": "".join(c.data for c in chars.values()).rstrip(),
             "fg": {str(x): c.fg for x, c in chars.items() if c.data.strip()},
+            # bg map covers spaces too — status bars live in the background
+            "bg": {str(x): c.bg for x, c in chars.items()
+                   if c.bg != "default"},
         })
     json_path = out.rsplit(".", 1)[0] + ".json"
     with open(json_path, "w", encoding="utf-8") as f:
