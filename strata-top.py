@@ -792,7 +792,7 @@ def _stat_boxes(snap: Snapshot, live: dict[str, Any], width: int,
     speed = [
         [("|", "dim"), (render_bar(cur, scale, bar_w, charset), key),
          ("|", "dim")],
-        [(f"{cur:.1f}/{scale:.1f}", key)],
+        [(f"{cur:.1f}/{scale:.1f} t/s", key)],
         [("avg now ", "dim"), (fmt_num(live.get("tok_s_mean"), " t/s"), key)],
     ]
     # --- request: prefill / pref-max / gen progress
