@@ -46,7 +46,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-__version__ = "1.2"
+__version__ = "1.3"
 
 LOG_PATH = os.environ.get("STRATA_TOP_LOG", "/var/log/strata-top.log")  # override log target via STRATA_TOP_LOG=/path/to/file
 HISTORY_LEN = 600  # ring-buffer samples per server (1 Hz -> 10 min)
@@ -637,7 +637,7 @@ def _engine_box_rows(srv: ServerCfg, live: dict[str, Any], gpu: GpuStat | None,
     since = snap.totals.get("since") if snap else None
     state = str(live.get("state") or "idle") if live else "idle"
     up = fmt_duration(time.time() - since if since else None)
-    content.append(row([(f"state={state} · q={fmt_num(live.get('queued'))} · up {up}",
+    content.append(row([(f"state={state} · queued={fmt_num(live.get('queued'))} · up {up}",
                          key)]))
     if gpu is not None:
         vram = (f"{gpu.mem_used_mib / 1024:.1f}/{gpu.mem_total_mib / 1024:.1f}G"
@@ -652,6 +652,25 @@ def _engine_box_rows(srv: ServerCfg, live: dict[str, Any], gpu: GpuStat | None,
         telem_key = ("red" if stale or
                      (gpu.temp_c is not None and gpu.temp_c >= 85) else key)
         content.append(row([(telem, telem_key)]))
+    # TTFT · drafts · hit (moved here from the Last-request stat box)
+    req = snap.last_request if snap else None
+    if req:
+        drafts_o = req.get("drafts_offered") or 0
+        drafts_a = req.get("drafts_accepted") or 0
+        draft_pct = f"{100.0 * drafts_a / drafts_o:.0f}%" if drafts_o else "—"
+        hit_rate = req.get("hit_rate")
+        hit_str = f"{hit_rate:.3f}" if hit_rate is not None else "—"
+        ttft_str = fmt_num(req.get("first_engine_token_s"), "s")
+        content.append(row([("TTFT ", "dim"), (ttft_str, key),
+                            (" · drafts ", "dim"), (draft_pct, key),
+                            (" · hit ", "dim"), (hit_str, key)]))
+    # Experts in VRAM (moved here from the Totals stat box; MoE models only)
+    if snap:
+        slots, total_e = snap.engine.get("expert_slots"), snap.engine.get("experts")
+        if slots is not None and total_e:
+            exp = (f"Experts in VRAM {fmt_num(slots)}/{fmt_num(total_e)} "
+                   f"({100.0 * slots / total_e:.0f}%)")
+            content.append(row([(exp, "dim")]))
     room = max(0, box_h - 2)
     shown = content[:room]
     rows = [top] + shown
@@ -774,39 +793,34 @@ def _stat_boxes(snap: Snapshot, live: dict[str, Any], width: int,
         [("|", "dim"), (render_bar(cur, scale, bar_w, charset), key),
          ("|", "dim")],
         [(f"{cur:.1f}/{scale:.1f}", key)],
-        [("avg now ", "dim"), (fmt_num(live.get("tok_s_mean")), key)],
+        [("avg now ", "dim"), (fmt_num(live.get("tok_s_mean"), " t/s"), key)],
     ]
-    # --- request: prefill / prefill-max / gen progress
+    # --- request: prefill / pref-max / gen progress
     prefill = live.get("prefill_tok_s_mean")
     pmax = snap.prefill_max
     request = [
         [("prefill ", "dim"), (fmt_num(prefill, " t/s") if prefill else "—", key)],
-        [("prefill-max ", "dim"), (fmt_num(pmax, " t/s") if pmax else "—", key)],
+        [("pref-max ", "dim"), (fmt_num(pmax, " t/s") if pmax else "—", "yellow")],
         [("gen ", "dim"),
          (f"{fmt_num(live.get('generated'))}/{fmt_num(live.get('max_tokens'))}"
           f" · {fmt_num(live.get('elapsed_s'), 's')}", key)],
     ]
-    # --- last request: TTFT · drafts · hit · avg · ctx
+    # --- last request: avg · ctx  (TTFT/drafts/hit moved to the Engine box;
+    #     the ctx percentage goes on its own row so the line fits narrow boxes)
     req = snap.last_request
-    if req:
-        drafts_o = req.get("drafts_offered") or 0
-        drafts_a = req.get("drafts_accepted") or 0
-        draft_pct = f"{100.0 * drafts_a / drafts_o:.0f}%" if drafts_o else "—"
-        hit_rate = req.get("hit_rate")
-        hit_str = f"{hit_rate:.3f}" if hit_rate is not None else "—"
-        ttft_str = fmt_num(req.get("first_engine_token_s"), "s")
-        avg_str = fmt_num(req.get("decode_tok_s"))
-    else:
-        draft_pct = hit_str = ttft_str = avg_str = "—"
+    avg_str = fmt_num(req.get("decode_tok_s"), " t/s") if req else "—"
     ctx = _context_fill(snap)
     if ctx == "—":
-        ctx = "ctx —"
+        ctx_line, ctx_pct = "ctx —", ""
+    else:
+        ctx_line, _, ctx_pct = ctx.rpartition(" ")
     last = [
-        [("TTFT ", "dim"), (ttft_str, key), (" · drafts ", "dim"), (draft_pct, key)],
-        [("hit ", "dim"), (hit_str, key), (" · avg ", "dim"), (avg_str, "green")],
-        [(ctx, "green")],
+        [("avg ", "dim"), (avg_str, "green")],
+        [(ctx_line, "green")],
+        [(ctx_pct, "green")] if ctx_pct else [],
     ]
-    # --- totals: requests · cache · avg total · MoE experts
+    # --- totals: requests / cache / avg total, one metric per row  (Experts
+    #     moved to the Engine box; cache split onto its own row on request)
     totals = snap.totals
     out_tok = totals.get("output_tokens") or 0
     decode_ms = totals.get("decode_ms") or 0
@@ -815,21 +829,13 @@ def _stat_boxes(snap: Snapshot, live: dict[str, Any], width: int,
     cc_prompt = cc.get("prompt_tokens") or 0
     cc_reused = cc.get("reused_tokens") or 0
     reuse_pct = f"{100.0 * cc_reused / cc_prompt:.1f}%" if cc_prompt else "—"
-    slots, total_e = snap.engine.get("expert_slots"), snap.engine.get("experts")
-    inner3 = widths[3] - 3
-    if slots is not None and total_e:
-        exp_short = f"Experts {fmt_num(slots)}/{fmt_num(total_e)}"
-        exp_full = f"{exp_short} ({100.0 * slots / total_e:.0f}%)"
-        exp_str = exp_full if len(exp_full) <= inner3 else exp_short
-    else:
-        exp_str = ""
     totals_box = [
-        [(f"{fmt_num(totals.get('requests'))} req · cache ", "dim"), (reuse_pct, key)],
+        [("total req ", "dim"), (fmt_num(totals.get('requests')), key)],
+        [("cache ", "dim"), (reuse_pct, key)],
         [("avg total ", "dim"), (f"{avg_toks} t/s", "yellow")],
-        [(exp_str, "dim")] if exp_str else [],
     ]
-    boxes = [("speed", speed, widths[0]), ("request", request, widths[1]),
-             ("last request", last, widths[2]), ("totals", totals_box, widths[3])]
+    boxes = [("Speed", speed, widths[0]), ("Request", request, widths[1]),
+             ("Last request", last, widths[2]), ("Totals", totals_box, widths[3])]
     rows: list[list[tuple[str, Any]]] = []
     for i in range(5):
         segs: list[tuple[str, Any]] = []
@@ -862,7 +868,7 @@ def _row_state(live: dict[str, Any], gpu: GpuStat | None, busy: bool,
     the last known values) gets a "(stale Ns)" marker instead of silently
     showing outdated telemetry.
     """
-    line = f"state={str(live.get('state') or 'idle')} ·  q={fmt_num(live.get('queued'))}"
+    line = f"state={str(live.get('state') or 'idle')} ·  queued={fmt_num(live.get('queued'))}"
     if gpu:
         vram = (f"{gpu.mem_used_mib / 1024:.1f}/{gpu.mem_total_mib / 1024:.1f}G"
                 if gpu.mem_used_mib is not None and gpu.mem_total_mib else "—")
@@ -936,13 +942,13 @@ def _row_throughput(live: dict[str, Any], tok_max: float | None,
 
 
 def _row_progress(snap: Snapshot) -> tuple[str, str]:
-    """Row 5: request progress (prefill/prefill-max/gen/elapsed)."""
+    """Row 5: request progress (prefill/pref-max/gen/elapsed)."""
     live = snap.live
     prefill = live.get("prefill_tok_s_mean")
     pmax = snap.prefill_max
     gen, gen_max = live.get("generated"), live.get("max_tokens")
     return (f"prefill {fmt_num(prefill, ' t/s') if prefill else '—'}"
-            f" · prefill-max {fmt_num(pmax, ' t/s') if pmax else '—'}"
+            f" · pref-max {fmt_num(pmax, ' t/s') if pmax else '—'}"
             f" · gen {fmt_num(gen)}/{fmt_num(gen_max)}"
             f" · {fmt_num(live.get('elapsed_s'), 's')}", "dim")
 
@@ -1036,10 +1042,10 @@ def panel_lines(srv: ServerCfg, snap: Snapshot | None,
 
     Compact layout (6 fixed rows + chart + time axis):
       1. identity         Port:8000 ·  MAIN ·  model ·  [GPU0 A100]
-      2. state + GPU      state=idle ·  q=0 ·  util=0% ·  VRAM 39.0/40.0G ·  35°C ·  37W ·  up 20h 17m
+      2. state + GPU      state=idle ·  queued=0 ·  util=0% ·  VRAM 39.0/40.0G ·  35°C ·  37W ·  up 20h 17m
       3. chart (chart_h rows) + time axis (-Ns···now)
       4. stats + bar      tok/s |███| 120.0/142 · avg now …
-      5. request progress prefill … t/s · prefill-max … t/s · gen …/… · …s
+      5. request progress prefill … t/s · pref-max … t/s · gen …/… · …s
       6. last request     TTFT … · drafts … · hit … · avg last: … t/s · ctx 10,857/300,000 (4%)
       7. totals           totals: … req · avg total … t/s · cache … · Experts in VRAM 2,336/10,240 (23%)
 
@@ -1088,44 +1094,53 @@ def panel_lines(srv: ServerCfg, snap: Snapshot | None,
 
 
 def help_lines() -> list[tuple[str, str]]:
-    """Help page: English descriptions of every field shown in the panels.
-
-    Rendered by run_tui's help view (press h). Kept compact so it fits a
-    24-row terminal above the r:return footer. Returns (text, color-key)
-    rows; color keys are a subset of COLOR_KEYS (cyan/yellow/dim).
+    """Help page: English descriptions of every field, grouped by the box
+    that shows it. Rendered by run_tui's help view (press h): the key menu
+    first, then one yellow-titled section per box (Chart / Engine / Speed /
+    Request / Last request / Totals) so each field is easy to locate.
+    Returns (text, color-key) rows; color keys are a subset of COLOR_KEYS.
     """
     width = 12  # metric-name column
     rows: list[tuple[str, str]] = [(f"Panel description - strata-top v{__version__}", "cyan")]
 
-    def add(name: str, desc: str, indent: int = 0) -> None:
+    def add(name: str, desc: str, indent: int = 2) -> None:
         rows.append((f"{' ' * indent}{name:<{width}}{desc}", "dim"))
 
+    def section(title: str) -> None:
+        rows.append((title, "yellow"))
+
+    section("Menu:")
+    add("q / Ctrl-C", "quit")
+    add("r", "return from this help view")
+    add("t", "toggle text (classic) / table (boxed) view")
+    add("h", "show / hide this help")
+    section("Chart:")
     add("Port·role", "server port and function (MAIN / AUX / REVIEW)")
-    add("model·GPU", "model loaded and the GPU (index/name) driving it")
+    add("graph", "braille tok/s speed over time (session history)")
+    section("Engine:")
+    add("GPU·model", "GPU (index/name) driving it + the model loaded (yellow)")
     add("state", "engine state: idle | reading (prefill) | generating")
-    add("q", "requests queued, waiting for a free slot")
-    add("GPU", "utilization % · VRAM · temp · power (stale Ns = outdated)")
-    add("up", "engine uptime (end of the state line)")
+    add("queued", "requests queued, waiting for a free slot")
+    add("up", "engine uptime")
+    add("GPU stats", "utilization % · VRAM · temp · power (stale Ns = outdated)")
+    add("TTFT", "time to first token (s)")
+    add("drafts", "speculative-decoding acceptance rate (%)")
+    add("hit", "MoE expert-cache hit rate (0-1): VRAM vs RAM/SSD")
+    add("Experts", "MoE expert-cache slots in VRAM / total (%)")
+    section("Speed:")
     add("tok/s bar", "current generation speed vs session peak (max since start)")
-    add("avg now", "mean decode speed of the current request")
-    add("prefill", "prompt-processing speed of the current request")
-    add("prefill-max", "highest prefill speed this session (resets on restart)")
+    add("avg now", "mean decode speed of the current request (t/s)")
+    section("Request:")
+    add("prefill", "prompt-processing speed of the current request (t/s)")
+    add("pref-max", "highest prefill speed this session (resets on restart)")
     add("gen·elapsed", "tokens generated / max_tokens · seconds into the request")
-    rows.append(("last request: most recent completed request", "yellow"))
-    add("TTFT", "time to first token (s)", indent=2)
-    add("drafts", "speculative-decoding acceptance rate (%)", indent=2)
-    add("hit", "MoE expert-cache hit rate (0-1): VRAM vs RAM/SSD", indent=2)
-    add("avg last", "decode speed of the last completed request (t/s)", indent=2)
-    add("ctx", "context-window fill: prompt+generated / max_context (%)", indent=2)
-    rows.append(("totals:     cumulative since engine start", "yellow"))
-    add("req·avg", "requests served · lifetime mean decode speed", indent=2)
-    add("cache", "prompt/KV-cache reuse % (tokens served from cache)", indent=2)
-    add("Experts", "MoE expert-cache slots in VRAM / total (%)", indent=2)
-    rows.append((f"split layout (width >= {_MIN_SPLIT_W}): chart box aligns with speed+request below", "yellow"))
-    add("chart box", "braille tok/s chart in a box titled 'Port:<port> · <role>'", indent=2)
-    add("engine box", "right: GPU + model (yellow) · state · q · up · GPU telemetry", indent=2)
-    add("stat boxes", "below: speed · request (prefill/gen) · last request · totals", indent=2)
-    add("t key", "toggle text (classic) / table (boxed) view", indent=2)
+    section("Last request:")
+    add("avg", "decode speed of the last completed request (t/s)")
+    add("ctx", "context-window fill: prompt+generated / max_context (xx%)")
+    section("Totals:")
+    add("total req", "requests served since engine start")
+    add("cache", "prompt/KV-cache reuse % (tokens served from cache)")
+    add("avg total", "lifetime mean decode speed (t/s)")
     return rows
 
 

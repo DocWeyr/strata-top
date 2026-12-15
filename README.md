@@ -20,7 +20,7 @@ with the Strata project.
 - **Any number of servers** — the monitored list lives in an editable JSON file
   (`strata-top.json`); 1, 3, 6, 10 servers all work. Nothing is hard-coded.
 
-Version: **v1.1**
+Version: **v1.3**
 
 Author: **DocWeyr** · Copyright (c) 2026 DocWeyr (2026-12-10) · License: **MIT** — see `LICENSE`.
 Companion tool for [Strata](https://github.com/Niko1221/Strata) — independent, not affiliated.
@@ -140,21 +140,27 @@ ln -s /opt/strata-top/strata-top.py ~/strata-top.py
 |---|---|
 | `h` | open the help page (field reference) |
 | `r` | return from help to the generation view |
+| `t` | toggle classic text / Framed Dashboard view |
 | `q` / `Ctrl-C` | quit |
 
 ### Panel layout (per server)
 
-```
-RAM 216.5/251.6 GiB · CPU 1.9%                                                     <- host line (global, top of screen)
-Port:8000 ·  MAIN ·  qwen4-35b-a3b-ud-q8_k_xl ·  [GPU0 NVIDIA A100-PCIE-40GB]   <- identity (yellow)
-state=generating ·  q=0 ·  util=37% ·  VRAM 39.0/40.0G ·  35°C ·  184W ·  up 05h 05m                <- state (green when busy)
- ⣿⣿⢸⣧...                                                                  <- braille tok/s chart
--60s······································································now
-tok/s |████████████████░░░░░░░░░░|  120.0/220 · avg now 126.3              <- throughput + bar
-prefill 11.0 t/s · prefill-max 6,762.2 t/s · gen 91/500 · 1.1s             <- request progress
-TTFT 0.4s · drafts 72% · hit 0.996 · avg last: 120.3 t/s · ctx 87,417/350,000 (25%)        <- last completed request (avg last + ctx in green)
-totals: 248 req · avg total 136.0 t/s · cache 97.9% ·  Experts in VRAM 8,383/10,240 (82%)           <- lifetime totals (avg total in yellow)
-```
+At terminal width ≥ 80 columns strata-top renders the **Framed Dashboard**
+(see the screenshots below): each server gets a braille **tok/s chart** in a
+box titled `Port:<port> · <role>`, beside an **Engine** box, with four stat
+boxes underneath — **Speed · Request · Last request · Totals**. Narrow
+terminals, or the `t` key, fall back to the classic full-width text layout.
+
+What each box shows:
+
+- **Engine** — GPU + model (yellow); `state · queued · up`; GPU telemetry
+  (`util · VRAM · °C · W`); `TTFT · drafts · hit`; `Experts in VRAM` (MoE
+  expert-cache slots, hidden for dense models).
+- **Speed** — tok/s bar against the session peak, with `avg now`.
+- **Request** — in-flight progress: `prefill`, `pref-max`, `gen · elapsed`.
+- **Last request** — most recent completed request: `avg` and `ctx`
+  (context-window fill).
+- **Totals** — lifetime: `total req`, `cache`, `avg total`.
 
 Press `h` in the TUI for the full English description of every field.
 
@@ -195,7 +201,7 @@ main thread: curses loop -> draw() -> panel_lines() per server
   pulls port/key/model/gpu from each Strata config. Bad entries are skipped with a log
   line; if none load, strata-top exits with a clear message.
 - **`MetricsCollector`** polls `/metrics` in a background thread, keeps a 600-sample
-  ring buffer per server (10 min at 1 Hz) and tracks the session `prefill-max`.
+  ring buffer per server (10 min at 1 Hz) and tracks the session `pref-max`.
 - **`GpuMonitor`** shells out to `nvidia-smi` per GPU index. Note: the `hardware` block
   in `/metrics` is **not** trusted on some servers (it can report the wrong card), so GPU
   stats come from `nvidia-smi` directly.
@@ -315,4 +321,4 @@ v0.8 (2026-12-09) is the first GitHub Release.
 
 ---
 
-*strata-top v1.1 — zero-dependency Strata monitor. Copyright (c) 2026 DocWeyr · MIT License.*
+*strata-top v1.3 — zero-dependency Strata monitor. Copyright (c) 2026 DocWeyr · MIT License.*

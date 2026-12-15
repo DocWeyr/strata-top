@@ -7,7 +7,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Repository: <https://github.com/DocWeyr/strata-top>
 
+## [1.3] - 2026-12-14
+
+**Framed Dashboard** — the polished face of the v1.2 split layout. Every
+metric now lives in the framed box it belongs to: the Engine box carries
+identity, state, GPU telemetry and the request-quality / MoE metrics
+(TTFT · drafts · hit · Experts in VRAM), while Speed, Request, Last request
+and Totals keep the momentary readouts. Labels are unambiguous, the help
+page mirrors the on-screen boxes section by section, and the whole dashboard
+stays color-coded and readable at a glance.
+
+### Added
+
+- Help page (`h`): a yellow **Menu:** section on top documenting the keys —
+  `q`/`Ctrl-C` quit, `r` return, `t` toggle view, `h` help.
+
+### Changed
+
+- **Engine box** is now the single home for request-quality and MoE metrics:
+  `TTFT · drafts · hit` moved here from the *Last request* box, and
+  `Experts in VRAM` (renamed from `Experts`) moved here from *Totals*.
+  Priority on a short box: GPU > model > state > telemetry > TTFT/drafts/hit
+  > Experts.
+- **Stat box titles capitalised** — `Speed`, `Request`, `Last request`,
+  `Totals` — matching the Engine box and the chart title.
+- **Last request** box trimmed to `avg` + `ctx`; the `ctx` percentage now
+  sits on its own row so the line fits narrow boxes.
+- **Totals** box: one metric per row — `total req`, `cache`, `avg total`
+  (first row relabelled from `1,586 req` to `total req 1,586`).
+- **Speed** box: the `avg now` value now carries a `t/s` suffix.
+- `prefill-max` label shortened to **`pref-max`** (Request box + help).
+- Queued-requests field relabelled **`q` → `queued`** in the Engine box, the
+  classic state row and the help page — removes the ambiguity with the `q`
+  quit key.
+- **Help page rebuilt around the boxes**: after the Menu section, one
+  yellow-titled section per box (Chart / Engine / Speed / Request / Last
+  request / Totals), so every field is easy to locate.
+
 ## [1.2] - 2026-12-14
+
+**A test of the new data visualization format.** Built and validated in the
+strata-viz test project, the split/framed layout is introduced into strata-top
+with this release: a chart box beside an Engine box on top, four stat boxes
+below, and a `t` key to toggle back to the classic text view.
 
 ### Added
 
