@@ -22,7 +22,7 @@ Usage:
 API keys are read at startup from the Strata config JSONs (single source of
 truth) and are never logged nor passed on the command line.
 
-Version 1.2 · Author: DocWeyr · 2026-12-14
+Version 1.4 · Author: DocWeyr · 2026-12-15
 Copyright (c) 2026 DocWeyr — MIT License (see the LICENSE file).
 Companion tool for the Strata inference server (https://github.com/Niko1221/Strata);
 independent project, not affiliated with Strata.
@@ -44,9 +44,10 @@ import urllib.error
 import urllib.request
 from collections import deque
 from dataclasses import dataclass, field
+from logging.handlers import RotatingFileHandler
 from typing import Any, Callable
 
-__version__ = "1.3"
+__version__ = "1.4"
 
 LOG_PATH = os.environ.get("STRATA_TOP_LOG", "/var/log/strata-top.log")  # override log target via STRATA_TOP_LOG=/path/to/file
 HISTORY_LEN = 600  # ring-buffer samples per server (1 Hz -> 10 min)
@@ -186,6 +187,10 @@ def load_server_cfg(role: str, path: str) -> ServerCfg:
     host = str(cfg.get("host") or "").strip()
     if host in ("", "0.0.0.0", "::", "[::]", "*"):
         host = "127.0.0.1"
+    if host not in ("127.0.0.1", "::1", "localhost"):
+        log.warning("%s: host %r is not loopback — API key will travel over "
+                    "plaintext HTTP to a remote address; prefer a local config "
+                    "or an SSH tunnel", role, host)
     api_key = str(cfg.get("api_key", ""))
     if not api_key:
         log.warning("%s: empty 'api_key' in %s — requests will be unauthenticated",
@@ -213,11 +218,21 @@ def load_servers(config_path: str | None) -> list[ServerCfg]:
             f"server config not found: {cfg_file}\n"
             f"copy strata-top.json.sample from the repository to {cfg_file}, "
             f"edit it, or pass --config FILE")
-    with open(cfg_file, encoding="utf-8") as fh:
-        spec = json.load(fh)
-    entries = [(str(e["role"]), str(e["config"])) for e in spec["servers"]]
+    try:
+        with open(cfg_file, encoding="utf-8") as fh:
+            spec = json.load(fh)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise SystemExit(f"cannot read server config {cfg_file}: {exc}")
+    raw = spec.get("servers")
+    if not isinstance(raw, list):
+        raise SystemExit(f"{cfg_file}: missing or invalid 'servers' array")
     servers: list[ServerCfg] = []
-    for role, srv_cfg in entries:
+    for entry in raw:
+        try:
+            role, srv_cfg = str(entry["role"]), str(entry["config"])
+        except (KeyError, TypeError) as exc:
+            log.error("skipping malformed server entry %r: %s", entry, exc)
+            continue
         try:
             servers.append(load_server_cfg(role, srv_cfg))
         except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
@@ -1173,10 +1188,15 @@ def run_once(servers: list[ServerCfg], as_json: bool) -> bool:
     gpu_mon = GpuMonitor()
     gpu_mon.refresh_once()  # single synchronous refresh
     host_mon = HostStats()
-    host_mon.sample()  # seed the CPU delta baseline; the sample below spans the ~1.5 s window
+    host_mon.sample()  # seed the CPU delta baseline; the sample below spans the grace window
     collector.start()
     try:
-        time.sleep(1.5)
+        # Grace: let each poll thread finish its first /metrics attempt (success
+        # OR failure — both store a snapshot), bounded by HTTP_TIMEOUT_S + margin,
+        # so a slow-but-healthy server isn't falsely reported DOWN (same as run_plain).
+        deadline = time.time() + HTTP_TIMEOUT_S + 0.5
+        while time.time() < deadline and len(collector.latest()) < len(servers):
+            time.sleep(0.05)
         latest = collector.latest()
         rows = [snapshot_dict(s, latest.get(i), gpu_mon.get(s.gpu_index))
                 for i, s in enumerate(servers)]
@@ -1458,7 +1478,8 @@ def run_tui(servers: list[ServerCfg], interval: float,
 def setup_logging(file_only: bool = False) -> None:
     handlers: list[logging.Handler] = [] if file_only else [logging.StreamHandler(sys.stderr)]
     try:
-        handlers.append(logging.FileHandler(LOG_PATH))
+        handlers.append(RotatingFileHandler(
+            LOG_PATH, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8"))
     except OSError as exc:  # pragma: no cover — depends on /var/log perms
         if file_only:
             # TUI: stderr (or logging.lastResort) would corrupt the curses

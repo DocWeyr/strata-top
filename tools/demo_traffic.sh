@@ -13,7 +13,8 @@ if [ -z "$KEY_CONFIG" ] || [ ! -f "$KEY_CONFIG" ]; then
   echo "ERROR: STRATA_KEY_CONFIG must point to an existing Strata config JSON (with api_key)" >&2
   exit 1
 fi
-KEY=$(/usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["api_key"])' "$KEY_CONFIG")
+KEY=$(/usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["api_key"])' "$KEY_CONFIG") \
+  || { echo "ERROR: cannot read api_key from $KEY_CONFIG" >&2; exit 1; }
 HDRS=$(mktemp) || exit 1
 chmod 600 "$HDRS"
 trap 'rm -f "$HDRS"' EXIT

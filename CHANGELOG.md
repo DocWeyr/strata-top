@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Repository: <https://github.com/DocWeyr/strata-top>
 
+## [1.4] - 2026-12-15
+
+**Robustness & security hardening** — a maintenance release from a
+code-quality and security review. No feature changes; the dashboard looks and
+behaves exactly as in v1.3.
+
+### Security
+
+- `load_server_cfg`: warn when a Strata config's `host` is a non-loopback
+  address — the API key would otherwise travel over plaintext HTTP to a remote
+  host. Loopback binds (`0.0.0.0`/`::`/`*` → `127.0.0.1`) are unaffected; this
+  is defence-in-depth for remote configs or SSH tunnels.
+
+### Fixed
+
+- `load_servers`: a single malformed entry in `strata-top.json` (missing
+  `role`/`config`, a non-list `servers`, or unreadable/broken JSON) no longer
+  crashes the whole monitor with a traceback — bad entries are skipped with a
+  logged error and the rest still load; config-read problems now exit cleanly
+  via `SystemExit`.
+- `run_once` (`--once`/`--json`): replaced the fixed `sleep(1.5)` grace with a
+  bounded wait for every poll thread's first `/metrics` attempt (same logic as
+  `run_plain`), so a healthy but slow server (>1.5 s) is no longer falsely
+  reported DOWN — fixing spurious non-zero exit codes from cron alerting.
+- `load-test.py`: read the model name from the config's `model_name` key (the
+  Strata configs carry `model_name`, not `model`); it previously always fell
+  back to `"local"`.
+- `tools/demo_traffic.sh`: exit loudly if the API key cannot be extracted from
+  the config, instead of continuing with an empty bearer token.
+- Module docstring version string corrected to match `__version__`.
+
+### Changed
+
+- Logging uses `RotatingFileHandler` (5 MB × 3 backups, ~20 MB cap) instead of
+  an unbounded `FileHandler` — a persistently-down server polled at 1 Hz could
+  otherwise grow `/var/log/strata-top.log` by ~260 MB/month.
+
 ## [1.3] - 2026-12-14
 
 **Framed Dashboard** — the polished face of the v1.2 split layout. Every

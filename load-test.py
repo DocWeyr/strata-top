@@ -88,7 +88,7 @@ def run_server(port: int, n: int, max_tokens: int, timeout: float) -> Result:
     """Fire n concurrent requests at one server; all ports run in parallel."""
     cfg = _load_cfg(port)
     key = str(cfg["api_key"])
-    model = str(cfg.get("model") or "local")
+    model = str(cfg.get("model_name") or cfg.get("model") or "local")
     res = Result(port=port)
     log.info(":%d firing %d requests (max_tokens=%d)", port, n, max_tokens)
     t0 = time.monotonic()
