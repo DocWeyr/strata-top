@@ -44,6 +44,23 @@ stays color-coded and readable at a glance.
   yellow-titled section per box (Chart / Engine / Speed / Request / Last
   request / Totals), so every field is easy to locate.
 
+### Changed (2026-12-15, post-tag)
+
+- **Speed** box: the momentary `cur/scale` readout now carries a `t/s`
+  suffix as well, matching `avg now`.
+
+### Fixed (2026-12-15, post-tag)
+
+- `tools/capture_color.py`: render **per-cell background colours**, space
+  cells included — the black-on-cyan header/footer status bars were
+  invisible in the PNGs because only foreground colours were drawn. The
+  JSON screen dump carries the per-cell `bg` map as well, and trailing
+  blank-line trimming is bg-aware.
+- `docs/screenshot-main.png` / `docs/screenshot-help.png` and the v1.3
+  release assets regenerated: sustained traffic on all three servers
+  (every engine `generating` at the final frame), continuous braille
+  charts, visible status bars, current `t/s` readouts.
+
 ## [1.2] - 2026-12-14
 
 **A test of the new data visualization format.** Built and validated in the

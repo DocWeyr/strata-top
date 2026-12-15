@@ -156,11 +156,15 @@ What each box shows:
 - **Engine** — GPU + model (yellow); `state · queued · up`; GPU telemetry
   (`util · VRAM · °C · W`); `TTFT · drafts · hit`; `Experts in VRAM` (MoE
   expert-cache slots, hidden for dense models).
-- **Speed** — tok/s bar against the session peak, with `avg now`.
+- **Speed** — tok/s bar against the session peak, the momentary
+  `cur/scale t/s` readout and `avg now` (mean decode speed of the current
+  request).
 - **Request** — in-flight progress: `prefill`, `pref-max`, `gen · elapsed`.
-- **Last request** — most recent completed request: `avg` and `ctx`
-  (context-window fill).
-- **Totals** — lifetime: `total req`, `cache`, `avg total`.
+- **Last request** — most recent completed request: `avg` (its mean decode
+  speed) and `ctx` (context-window fill).
+- **Totals** — lifetime: `total req`, `cache`, `avg total` (token-weighted
+  mean decode speed: total output tokens ÷ total decode time since engine
+  start).
 
 Press `h` in the TUI for the full English description of every field.
 
@@ -168,8 +172,8 @@ Press `h` in the TUI for the full English description of every field.
 
 ## Screenshots
 
-Main view — three servers under demo traffic (synthetic probes + short
-chat requests, so the history charts show live generations):
+Main view — three servers under sustained demo traffic (every engine
+`generating` at the capture instant, continuous history charts):
 
 ![strata-top main view](docs/screenshot-main.png)
 
@@ -178,8 +182,10 @@ Help page (`h` in the TUI):
 ![strata-top help page](docs/screenshot-help.png)
 
 The screenshot toolchain lives in [`tools/`](tools/): PTY capture via `pyte`,
-PNG render via Pillow, and a short demo-traffic generator (synthetic probes
-alone are too brief for the 1 Hz charts).
+color PNG render via Pillow (real terminal colors — including the
+black-on-cyan status bars — and braille glyphs via a FreeMono fallback),
+and a demo-traffic generator (synthetic probes alone are too brief for the
+1 Hz charts).
 
 ---
 
