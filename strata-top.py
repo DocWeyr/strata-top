@@ -22,7 +22,7 @@ Usage:
 API keys are read at startup from the Strata config JSONs (single source of
 truth) and are never logged nor passed on the command line.
 
-Version 1.4 · Author: DocWeyr · 2026-12-15
+Version 1.5 · Author: DocWeyr · 2026-12-19
 Copyright (c) 2026 DocWeyr — MIT License (see the LICENSE file).
 Companion tool for the Strata inference server (https://github.com/Niko1221/Strata);
 independent project, not affiliated with Strata.
@@ -47,7 +47,7 @@ from dataclasses import dataclass, field
 from logging.handlers import RotatingFileHandler
 from typing import Any, Callable
 
-__version__ = "1.4"
+__version__ = "1.5"
 
 LOG_PATH = os.environ.get("STRATA_TOP_LOG", "/var/log/strata-top.log")  # override log target via STRATA_TOP_LOG=/path/to/file
 HISTORY_LEN = 600  # ring-buffer samples per server (1 Hz -> 10 min)
@@ -162,8 +162,24 @@ class ServerCfg:
     gpu_index: int
 
 
-def _parse_gpu_index(args: list[str]) -> int:
-    """Extract the value following a '--gpu' flag; 0 when absent/invalid."""
+def _parse_gpu_index(args: list[str], cfg: dict[str, Any] | None = None) -> int:
+    """Resolve the physical GPU index a Strata server runs on.
+
+    Canonical source: the config's top-level 'gpu' field. It is present in
+    every Strata config and is what server.py itself acts on (it derives
+    CUDA_VISIBLE_DEVICES from it), so it is the single source of truth for
+    the GPU label and its telemetry. Native-engine (NemoChonk) configs
+    declare the GPU only here (no '--gpu' flag), so reading the field first
+    is what keeps them from being mislabelled as GPU0.
+
+    Legacy fallback: a '--gpu N' flag in args, for old configs that predate
+    the top-level 'gpu' field. 0 when neither is present/valid.
+    """
+    if cfg is not None and cfg.get("gpu") is not None:
+        try:
+            return int(cfg["gpu"])
+        except (TypeError, ValueError):
+            pass
     for flag, value in zip(args, args[1:]):
         if flag == "--gpu":
             try:
@@ -178,7 +194,7 @@ def load_server_cfg(role: str, path: str) -> ServerCfg:
     with open(path, encoding="utf-8") as fh:
         cfg: dict[str, Any] = json.load(fh)
     args: list[str] = [str(a) for a in cfg.get("args", [])]
-    gpu_index = _parse_gpu_index(args)
+    gpu_index = _parse_gpu_index(args, cfg)
     port = int(cfg.get("port", 0))
     if not 0 < port <= 65535:
         raise ValueError(f"{path}: missing or invalid 'port' (must be 1-65535)")

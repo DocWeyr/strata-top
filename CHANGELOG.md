@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Repository: <https://github.com/DocWeyr/strata-top>
 
+## [1.5] - 2026-12-19
+
+**GPU-label fix** — a small bugfix release. No feature changes; the dashboard
+looks and behaves exactly as in v1.4.
+
+### Fixed
+
+- `_parse_gpu_index`: read the monitored GPU from the Strata config's top-level
+  `gpu` field (the canonical source `server.py` derives `CUDA_VISIBLE_DEVICES`
+  from) instead of only parsing a `--gpu` CLI flag with a hard-coded `0`
+  fallback. Native-engine configs (e.g. NemoChonk) declare the GPU via `gpu` /
+  `CUDA_VISIBLE_DEVICES` and carry no `--gpu` flag, so they were mislabelled as
+  GPU0 and showed the wrong GPU's telemetry. The `--gpu` flag remains a legacy
+  fallback for older configs.
+
 ## [1.4] - 2026-12-15
 
 **Robustness & security hardening** — a maintenance release from a
