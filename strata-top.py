@@ -162,6 +162,19 @@ class ServerCfg:
     gpu_index: int
 
 
+_LOOPBACK_HOSTS = frozenset(("127.0.0.1", "::1", "localhost"))
+
+
+def _auth_allowed(host: str) -> bool:
+    """True when API credentials may be sent to `host` over plaintext HTTP.
+
+    Auth is restricted to loopback so the bearer token never travels in clear
+    text to a remote address. Remote Strata servers should be reached through
+    an SSH tunnel, which presents to strata-top as a loopback host.
+    """
+    return host in _LOOPBACK_HOSTS
+
+
 def _parse_gpu_index(args: list[str], cfg: dict[str, Any] | None = None) -> int:
     """Resolve the physical GPU index a Strata server runs on.
 
@@ -175,17 +188,25 @@ def _parse_gpu_index(args: list[str], cfg: dict[str, Any] | None = None) -> int:
     Legacy fallback: a '--gpu N' flag in args, for old configs that predate
     the top-level 'gpu' field. 0 when neither is present/valid.
     """
-    if cfg is not None and cfg.get("gpu") is not None:
-        try:
-            return int(cfg["gpu"])
-        except (TypeError, ValueError):
-            pass
+    # Guard: cfg may be a non-dict (e.g. a top-level JSON array); .get() would
+    # raise AttributeError, which load_servers() does not catch.
+    if isinstance(cfg, dict):
+        gpu = cfg.get("gpu")
+        # bool is a subclass of int — a bool 'gpu' is a config error, not 0/1.
+        if gpu is not None and not isinstance(gpu, bool):
+            try:
+                idx = int(gpu)  # JSON 1e999 -> inf; int(inf) raises OverflowError
+            except (TypeError, ValueError, OverflowError):
+                idx = -1
+            if idx >= 0:
+                return idx
     for flag, value in zip(args, args[1:]):
         if flag == "--gpu":
             try:
-                return int(value)
-            except ValueError:
+                idx = int(value)
+            except (TypeError, ValueError, OverflowError):
                 return 0
+            return idx if idx >= 0 else 0
     return 0
 
 
@@ -203,10 +224,10 @@ def load_server_cfg(role: str, path: str) -> ServerCfg:
     host = str(cfg.get("host") or "").strip()
     if host in ("", "0.0.0.0", "::", "[::]", "*"):
         host = "127.0.0.1"
-    if host not in ("127.0.0.1", "::1", "localhost"):
-        log.warning("%s: host %r is not loopback — API key will travel over "
-                    "plaintext HTTP to a remote address; prefer a local config "
-                    "or an SSH tunnel", role, host)
+    if not _auth_allowed(host):
+        log.warning("%s: host %r is not loopback — API key will NOT be sent "
+                    "(plaintext HTTP to a remote address is refused); use a "
+                    "local config or an SSH tunnel", role, host)
     api_key = str(cfg.get("api_key", ""))
     if not api_key:
         log.warning("%s: empty 'api_key' in %s — requests will be unauthenticated",
@@ -342,7 +363,10 @@ class MetricsCollector:
 
     def _fetch(self, srv: ServerCfg) -> Snapshot:
         url = f"http://{srv.host}:{srv.port}/metrics"
-        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {srv.api_key}"})
+        headers = {}
+        if _auth_allowed(srv.host):  # never leak the bearer token off-loopback
+            headers["Authorization"] = f"Bearer {srv.api_key}"
+        req = urllib.request.Request(url, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as resp:
                 data = json.load(resp)
@@ -484,11 +508,12 @@ class Prober:
             "stream": False,
         }).encode()
         while not self._stop.is_set():
+            headers = {"Content-Type": "application/json"}
+            if _auth_allowed(srv.host):  # never leak the bearer token off-loopback
+                headers["Authorization"] = f"Bearer {srv.api_key}"
             req = urllib.request.Request(
                 f"http://{srv.host}:{srv.port}/v1/chat/completions",
-                data=body, method="POST",
-                headers={"Authorization": f"Bearer {srv.api_key}",
-                         "Content-Type": "application/json"})
+                data=body, method="POST", headers=headers)
             try:
                 with urllib.request.urlopen(req, timeout=60) as resp:
                     resp.read(64)
