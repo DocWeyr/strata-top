@@ -22,7 +22,7 @@ Usage:
 API keys are read at startup from the Strata config JSONs (single source of
 truth) and are never logged nor passed on the command line.
 
-Version 1.5 · Author: DocWeyr · 2026-12-19
+Version 1.6 · Author: DocWeyr · 2026-12-23
 Copyright (c) 2026 DocWeyr — MIT License (see the LICENSE file).
 Companion tool for the Strata inference server (https://github.com/Niko1221/Strata);
 independent project, not affiliated with Strata.
@@ -47,7 +47,7 @@ from dataclasses import dataclass, field
 from logging.handlers import RotatingFileHandler
 from typing import Any, Callable
 
-__version__ = "1.5"
+__version__ = "1.6"
 
 LOG_PATH = os.environ.get("STRATA_TOP_LOG", "/var/log/strata-top.log")  # override log target via STRATA_TOP_LOG=/path/to/file
 HISTORY_LEN = 600  # ring-buffer samples per server (1 Hz -> 10 min)
@@ -159,7 +159,7 @@ class ServerCfg:
     port: int
     api_key: str
     model_name: str
-    gpu_index: int
+    gpu_indices: tuple[int, ...]
 
 
 _LOOPBACK_HOSTS = frozenset(("127.0.0.1", "::1", "localhost"))
@@ -175,8 +175,8 @@ def _auth_allowed(host: str) -> bool:
     return host in _LOOPBACK_HOSTS
 
 
-def _parse_gpu_index(args: list[str], cfg: dict[str, Any] | None = None) -> int:
-    """Resolve the physical GPU index a Strata server runs on.
+def _parse_gpu_indices(args: list[str], cfg: dict[str, Any] | None = None) -> tuple[int, ...]:
+    """Resolve the physical GPU index/indices a Strata server runs on.
 
     Canonical source: the config's top-level 'gpu' field. It is present in
     every Strata config and is what server.py itself acts on (it derives
@@ -185,29 +185,49 @@ def _parse_gpu_index(args: list[str], cfg: dict[str, Any] | None = None) -> int:
     declare the GPU only here (no '--gpu' flag), so reading the field first
     is what keeps them from being mislabelled as GPU0.
 
+    The field may name ONE card (``2`` or ``"2"``) or SEVERAL for peer /
+    tensor-parallel runs (``"2,4"``, ``"0, 1, 2"``, or a JSON list ``[2, 4]``).
+    Returns a non-empty, order-preserving, de-duplicated tuple of indices.
+
     Legacy fallback: a '--gpu N' flag in args, for old configs that predate
-    the top-level 'gpu' field. 0 when neither is present/valid.
+    the top-level 'gpu' field. (0,) when neither is present/valid.
     """
     # Guard: cfg may be a non-dict (e.g. a top-level JSON array); .get() would
     # raise AttributeError, which load_servers() does not catch.
+    raw: Any = None
     if isinstance(cfg, dict):
-        gpu = cfg.get("gpu")
-        # bool is a subclass of int — a bool 'gpu' is a config error, not 0/1.
-        if gpu is not None and not isinstance(gpu, bool):
+        raw = cfg.get("gpu")
+
+    idxs: list[int] = []
+    # bool is a subclass of int — a bool 'gpu' is a config error, ignore it.
+    if raw is not None and not isinstance(raw, bool):
+        if isinstance(raw, str):
+            items = raw.split(",")        # "2,4" / "0, 1, 2"
+        elif isinstance(raw, (list, tuple)):
+            items = raw                  # JSON array [2, 4]
+        else:
+            items = [raw]                # int 2
+        for item in items:
             try:
-                idx = int(gpu)  # JSON 1e999 -> inf; int(inf) raises OverflowError
+                n = int(str(item).strip())  # JSON 1e999 -> inf; int(inf) OverflowError
             except (TypeError, ValueError, OverflowError):
-                idx = -1
-            if idx >= 0:
-                return idx
-    for flag, value in zip(args, args[1:]):
-        if flag == "--gpu":
-            try:
-                idx = int(value)
-            except (TypeError, ValueError, OverflowError):
-                return 0
-            return idx if idx >= 0 else 0
-    return 0
+                continue
+            if n >= 0 and n not in idxs:
+                idxs.append(n)
+
+    if not idxs:
+        # Legacy fallback: '--gpu N' in args.
+        for flag, value in zip(args, args[1:]):
+            if flag == "--gpu":
+                try:
+                    n = int(value)
+                except (TypeError, ValueError, OverflowError):
+                    n = -1
+                if n >= 0:
+                    idxs = [n]
+                break
+
+    return tuple(idxs) if idxs else (0,)
 
 
 def load_server_cfg(role: str, path: str) -> ServerCfg:
@@ -215,7 +235,7 @@ def load_server_cfg(role: str, path: str) -> ServerCfg:
     with open(path, encoding="utf-8") as fh:
         cfg: dict[str, Any] = json.load(fh)
     args: list[str] = [str(a) for a in cfg.get("args", [])]
-    gpu_index = _parse_gpu_index(args, cfg)
+    gpu_indices = _parse_gpu_indices(args, cfg)
     port = int(cfg.get("port", 0))
     if not 0 < port <= 65535:
         raise ValueError(f"{path}: missing or invalid 'port' (must be 1-65535)")
@@ -239,7 +259,7 @@ def load_server_cfg(role: str, path: str) -> ServerCfg:
         port=port,
         api_key=api_key,
         model_name=str(cfg.get("model_name", f"server-{port}")),
-        gpu_index=gpu_index,
+        gpu_indices=gpu_indices,
     )
 
 
@@ -688,7 +708,7 @@ def _engine_box_rows(srv: ServerCfg, live: dict[str, Any], gpu: GpuStat | None,
     if gpu is None:
         content.append(row([("(nvidia-smi unavailable)", "dim")]))
     else:
-        content.append(row([(f"[GPU{gpu.index} {gpu.name}]", "yellow")]))
+        content.append(row([(_gpu_label(srv, gpu), "yellow")]))
     content.append(row([(srv.model_name, "yellow")]))
     since = snap.totals.get("since") if snap else None
     state = str(live.get("state") or "idle") if live else "idle"
@@ -910,10 +930,21 @@ def _stat_boxes(snap: Snapshot, live: dict[str, Any], width: int,
     return rows
 
 
+def _gpu_label(srv: ServerCfg, gpu: GpuStat | None) -> str:
+    """[GPU2] / [GPU2 GPU4 NVIDIA A16] — every physical GPU the server uses.
+
+    Single card: [GPU2 NVIDIA A16]. Peer / multi-GPU: [GPU2 GPU4 NVIDIA A16].
+    The chip name comes from the primary GPU's nvidia-smi stat; heterogeneous
+    chips under one server are rare and would show the primary name only.
+    """
+    idx = " ".join(f"GPU{i}" for i in srv.gpu_indices)
+    return f"[{idx} {gpu.name}]" if gpu else f"[{idx}]"
+
+
 def _row_identity(srv: ServerCfg, gpu: GpuStat | None) -> tuple[str, str]:
     """Row 1: identity only — kept short so the window can be narrow."""
-    return (f"Port:{srv.port} ·  {srv.role} ·  {srv.model_name} ·  [GPU{srv.gpu_index}"
-            + (f" {gpu.name}" if gpu else "") + "]", "yellow")
+    return (f"Port:{srv.port} ·  {srv.role} ·  {srv.model_name} ·  {_gpu_label(srv, gpu)}",
+            "yellow")
 
 
 def _row_state(live: dict[str, Any], gpu: GpuStat | None, busy: bool,
@@ -1209,7 +1240,7 @@ def snapshot_dict(srv: ServerCfg, snap: Snapshot | None, gpu: GpuStat | None) ->
         "role": srv.role,
         "port": srv.port,
         "model": srv.model_name,
-        "gpu_index": srv.gpu_index,
+        "gpu_indices": list(srv.gpu_indices),
         "ok": bool(snap and snap.ok),
         "error": snap.error if snap else "no data yet",
         "live": snap.live if snap else {},
@@ -1239,7 +1270,7 @@ def run_once(servers: list[ServerCfg], as_json: bool) -> bool:
         while time.time() < deadline and len(collector.latest()) < len(servers):
             time.sleep(0.05)
         latest = collector.latest()
-        rows = [snapshot_dict(s, latest.get(i), gpu_mon.get(s.gpu_index))
+        rows = [snapshot_dict(s, latest.get(i), gpu_mon.get(s.gpu_indices[0]))
                 for i, s in enumerate(servers)]
         host_stats = host_mon.sample()
     finally:
@@ -1282,7 +1313,7 @@ def run_plain(servers: list[ServerCfg], interval: float) -> None:
             latest = collector.latest()
             for i, srv in enumerate(servers):
                 snap = latest.get(i)
-                gpu = gpu_mon.get(srv.gpu_index)
+                gpu = gpu_mon.get(srv.gpu_indices[0])
                 if snap is None:
                     print(f":{srv.port} {srv.role} waiting…", flush=True)
                 elif not snap.ok:
@@ -1445,7 +1476,7 @@ def run_tui(servers: list[ServerCfg], interval: float,
                         break
                     snap = latest.get(i)
                     samples = collector.samples(i, 2 * (w - 6))
-                    gpu = gpu_mon.get(srv.gpu_index)
+                    gpu = gpu_mon.get(srv.gpu_indices[0])
                     for text, key in panel_lines(srv, snap, samples, gpu, w, charset,
                                                  chart_h, interval, force_split):
                         if isinstance(key, list):

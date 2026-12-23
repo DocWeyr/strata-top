@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Repository: <https://github.com/DocWeyr/strata-top>
 
+## [1.6] - 2026-12-23
+
+**Multi-GPU identity** — the GPU label now shows every physical card a server
+uses. Peer / tensor-parallel configs (`"gpu": "2,4"`) used to fall back to
+GPU0 and were mislabelled; they now render all their GPUs.
+
+### Fixed
+- `_parse_gpu_index` → `_parse_gpu_indices`: the `gpu` config field is parsed
+  as a list, so `"2,4"`, `"0, 1, 2"` and JSON arrays `[2, 4]` resolve to their
+  real indices (previously `int("2,4")` raised and fell back to GPU0).
+- GPU identity label renders every index — the compact row and the split
+  Engine box both show `[GPU2 GPU4 NVIDIA A16]` for a two-card peer.
+
+### Changed
+- `ServerCfg.gpu_index: int` → `gpu_indices: tuple[int, ...]`.
+- Telemetry (util / VRAM / temp / power) reads the primary GPU
+  (`gpu_indices[0]`); the identity line lists all GPUs.
+- `--json` snapshot key `gpu_index` → `gpu_indices` (list).
+
 ## [1.5] - 2026-12-19
 
 **GPU-label fix** — a small bugfix release. No feature changes; the dashboard
